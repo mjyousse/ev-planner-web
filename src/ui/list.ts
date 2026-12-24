@@ -102,7 +102,7 @@ function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {
       <span class="cost"><b>${x.cost < 0.005 ? 'Free' : money(x.cost)}</b><small>${rateText(x.price)}${x.price.source === 'estimate' ? ' est.' : ''}</small></span>
       <span class="run"><span class="facts"><span>${time}</span><span>${pct(x.arriveSoC)} to ${pct(x.departSoC)}</span><span>${duration(x.chargeMinutes)}</span></span>
         <span class="cell" aria-hidden="true"><i style="left:${x.arriveSoC}%;width:${x.departSoC - x.arriveSoC}%"></i><u style="width:${x.arriveSoC}%"></u></span></span></button>
-    ${unsure && !open ? `<p class="hint">${icon('warn')}Tesla hasn’t confirmed this site takes other cars. Check their app first.</p>` : ''}
+    ${unsure && !open ? `<p class="hint">${icon('warn')}Not confirmed for other cars</p>` : ''}
     ${open ? `<div class="more">
       <div class="step"><span>Charge up to</span><button type="button" data-act="less" data-stop="${b.stop}" aria-label="Charge 5% less">−</button><b>${pct(x.departSoC)}</b><button type="button" data-act="more" data-stop="${b.stop}" aria-label="Charge 5% more">+</button>${pinned ? `<button type="button" class="link" data-act="auto" data-id="${c.id}">Let it choose</button>` : ''}</div>
       <dl>${row('Address', esc([c.address, c.city, c.state].filter(Boolean).join(', ')))}${row('Plug', plug && esc(plug))}${row('Price', `${rateText(x.price)}. ${priceNote}`)}${row('By time', tod)}${row('Fees', feesText(x.price))}

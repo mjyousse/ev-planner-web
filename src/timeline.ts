@@ -1,7 +1,7 @@
 import { chargeMinutes, coldChargeFactor } from './engine/charge';
 import { RouteEnergy } from './engine/energy';
 import type { PlannedStop, TripPlan } from './engine/planner';
-import { isTeslaSite } from './engine/pricing';
+import { siteKW } from './engine/vehicles';
 import { energyModel, type TripOptions } from './engine/trip';
 import type { Road } from './session';
 import type { TripPoint } from './store';
@@ -69,8 +69,7 @@ export const zoneAt = (zones: Road['zones'], km: number): string | undefined => 
 /** Minutes to charge a planned stop up to `soc`, with the same limits the planner used. */
 export function minutesTo(s: PlannedStop, soc: number, o: TripOptions): number {
   const cold = o.useWeather ? coldChargeFactor(s.legWeather?.temperatureC) : 1;
-  const cap = isTeslaSite(s.charger.network) ? o.vehicle.teslaCapKW ?? Infinity : Infinity;
-  return chargeMinutes(o.vehicle, s.arriveSoC, soc, s.charger.kw, 0.25, cold, cap);
+  return chargeMinutes(o.vehicle, s.arriveSoC, soc, siteKW(o.vehicle, s.charger), 0.25, cold);
 }
 
 /** The battery level that a charge of this many minutes reaches, in whole percent. */

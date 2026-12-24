@@ -1,7 +1,8 @@
 import { ChargeTable, coldChargeFactor } from './charge';
 import { RouteEnergy, type EnergyModel, type LegWeather } from './energy';
 import { totalKm, type DrivingRoute } from './geo';
-import { comparePrice, isTeslaSite, priceAt, sessionCost, type Charger, type PriceInfo } from './pricing';
+import { comparePrice, priceAt, sessionCost, type Charger, type PriceInfo } from './pricing';
+import { siteKW } from './vehicles';
 
 /** One of the driver's own stops, placed along the route. */
 export interface PlanWaypoint {
@@ -197,10 +198,10 @@ export function plan(input: PlannerInput): TripPlan {
   const nodeTable = nodes.map((n) => {
     if (!n.charger) return undefined;
     const scale = model.opts.useWeather ? coldChargeFactor(energy.temperatureAt(n.km)) : 1;
-    const cap = isTeslaSite(n.charger.network) ? profile.teslaCapKW ?? Infinity : Infinity;
-    const k = `${Math.round(n.charger.kw)}:${Math.round(scale * 100)}:${cap}`;
+    const kw = siteKW(profile, n.charger);
+    const k = `${Math.round(kw)}:${Math.round(scale * 100)}`;
     let t = tables.get(k);
-    if (!t) { t = new ChargeTable(profile, n.charger.kw, scale, cap); tables.set(k, t); }
+    if (!t) { t = new ChargeTable(profile, kw, scale); tables.set(k, t); }
     return t;
   });
 

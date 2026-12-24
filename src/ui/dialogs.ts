@@ -32,7 +32,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
     <fieldset><legend>Your car</legend>
       <label class="line">Model<select name="vehicleId">${cars.map((c) => `<option value="${c.id}"${c.id === v.id ? ' selected' : ''}>${esc(c.name)} ${esc(c.trim)}</option>`).join('')}</select></label>
       <p class="hint plain" data-car></p>
-      <label class="line">Charge port<select name="port">${PLUGS.map((x) => `<option${x === p.port ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label class="line">Charge port<select name="port">${PLUGS.map((x) => `<option value="${x}"${x === p.port ? ' selected' : ''}>${x === 'CCS1' ? 'CCS' : x}</option>`).join('')}</select></label>
       <div class="checks" data-adapters></div>
       ${range('usePct', s.usePct, 70, 150, 5, 'Energy use', '#%', '100% is the usual for this car. Raise it for a roof box, a trailer or a lead foot.')}</fieldset>
     <fieldset><legend>Driving</legend>
@@ -59,7 +59,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
   const get = (n: string) => form.elements.namedItem(n) as HTMLInputElement;
   const adapters = (have: Plug[]) => {
     const port = get('port').value;
-    box.querySelector('[data-adapters]')!.innerHTML = PLUGS.filter((x) => x !== port && x !== 'CHAdeMO').map((x) => check(`ad-${x}`, have.includes(x), `I carry a ${x} adapter`)).join('');
+    box.querySelector('[data-adapters]')!.innerHTML = PLUGS.filter((x) => x !== port && x !== 'CHAdeMO').map((x) => check(`ad-${x}`, have.includes(x), `I carry a ${x === 'CCS1' ? 'CCS' : x} adapter`)).join('');
     box.querySelector('[data-car]')!.textContent = `${capacityText(car())}, up to ${car().maxChargeKW} kW. Range and charging come from published figures, not your car.`;
   };
   adapters(p.adapters);
@@ -107,7 +107,7 @@ export async function pickLeave(at: number | null): Promise<number | null | unde
 }
 
 function qr(text: string): string {
-  const q = qrcode(0, 'M');
+  const q = qrcode(0, 'L');
   q.addData(text); q.make();
   const n = q.getModuleCount();
   let d = '';

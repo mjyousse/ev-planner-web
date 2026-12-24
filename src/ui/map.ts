@@ -55,7 +55,7 @@ export class MapView {
       return d;
     }, onRemove: () => {} }, 'bottom-right');
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
-    const start = () => { this.layers(); this.ready = true; this.late.splice(0).forEach((f) => f()); };
+    const start = () => { if (box.clientWidth < 600) box.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); this.layers(); this.ready = true; this.late.splice(0).forEach((f) => f()); };
     m.on('load', start);
     dark.addEventListener('change', () => { this.ready = false; m.setStyle(style(dark.matches)); m.once('style.load', () => { start(); this.dots(); if (this.last) this.show(...this.last); }); });
     this.gestures();
@@ -213,6 +213,12 @@ export class MapView {
   }
   flyTo(at: LatLon) { this.map?.easeTo({ center: [at.lon, at.lat], zoom: Math.max(this.map.getZoom(), 10.5), duration: 600 }); }
 
+  private lift(at: LngLatLike) {
+    const el = document.createElement('div');
+    el.className = 'pin via held';
+    this.ghost = new maplibregl.Marker({ element: el }).setLngLat(at).addTo(this.map!);
+  }
+
   private gestures() {
     const m = this.map!;
     const kmAt = (at: LatLon) => {
@@ -229,25 +235,26 @@ export class MapView {
       const km = kmAt(ll(e));
       const leg = Math.max(0, this.road.pointKm.findIndex((x) => x > km) - 1);
       const from = e.point;
-      let on = false;
-      e.preventDefault();
+      let on = false, armed = true, wait = 0;
+      // A finger on the road usually means to move the map, so there the road is only picked up after a short hold.
+      if ('touches' in e.originalEvent) {
+        armed = false;
+        wait = window.setTimeout(() => { armed = true; m.dragPan.disable(); navigator.vibrate?.(12); this.lift(e.lngLat); on = true; this.holding = true; }, 300);
+      } else e.preventDefault();
       const move = (x: MapMouseEvent | MapTouchEvent) => {
         if (!on && Math.hypot(x.point.x - from.x, x.point.y - from.y) < 6) return;
-        if (!on) {
-          on = true; this.holding = true;
-          const el = document.createElement('div'); el.className = 'pin via held';
-          this.ghost = new maplibregl.Marker({ element: el }).setLngLat(x.lngLat).addTo(m);
-        }
+        if (!armed) { clearTimeout(wait); stop(); return; }
+        if (!on) { on = true; this.holding = true; this.lift(x.lngLat); }
         this.ghost!.setLngLat(x.lngLat);
         this.on.bend(leg, ll(x), false);
       };
-      const up = (x: MapMouseEvent | MapTouchEvent) => {
-        m.off('mousemove', move); m.off('touchmove', move); m.off('mouseup', up); m.off('touchend', up); m.off('touchcancel', up);
+      const stop = () => { m.off('mousemove', move); m.off('touchmove', move); m.off('mouseup', up); m.off('touchend', up); m.off('touchcancel', up); };
+      const up = () => {
+        clearTimeout(wait); stop(); m.dragPan.enable();
         this.holding = false;
         const at = this.ghost?.getLngLat();
         this.ghost?.remove(); this.ghost = undefined;
         if (on && at) { this.justDragged = Date.now(); this.on.bend(leg, { lat: at.lat, lon: at.lng }, true); }
-        void x;
       };
       m.on('mousemove', move); m.on('touchmove', move); m.on('mouseup', up); m.on('touchend', up); m.on('touchcancel', up);
     };

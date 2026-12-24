@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import { RouteLocator, routeFromCoordinates } from '../src/engine/geo';
+import { plan, UnreachableError } from '../src/engine/planner';
+import { comparePrice, feedPrice, feedStationId, priceAt, teslaSiteOpen } from '../src/engine/pricing';
+import { buildStations, energyModel, planCautions, planTrip, soundsLikeDealer } from '../src/engine/trip';
+import { EV9_GTLINE, siteKW } from '../src/engine/vehicles';
+import { charger, options, station, straightRoute } from './helpers';
+
+const go = (km: number, list: ReturnType<typeof station>[], o = {}, extra = {}) => planTrip({ route: straightRoute(km), waypoints: [], pinned: [], avoided: [], options: options(o), ...extra }, list);
+
+describe('stations', () => {
+  it('keeps the id the phone apps give a station without an NREL number', () => {
+    expect(feedStationId({ nrel_id: 12 })).toBe(12);
+    expect(feedStationId({ nrel_id: null, station_ref: 'abc' })).toBe(-(96354 & 0x3fffffff) - 1);
+  });
+  it('knows which Tesla sites take other cars, whatever the membership', () => {
+    const s = (kw: number, open: boolean | null) => teslaSiteOpen({ network: 'Tesla', openToOthers: open, kw, kwIsGuess: false }, false);
+    expect([s(150, null), s(250, null), s(250, false), s(150, true)]).toEqual(['no', 'unconfirmed', 'no', 'yes']);
+    expect(teslaSiteOpen({ network: 'Tesla', openToOthers: false, kw: 150, kwIsGuess: false }, true)).toBe('yes');
+  });
+  it('does not call a site priced by the minute free', () => {
+    const p = feedPrice({ nrel_id: 1, per_minute: 0.4, price_source: 'dcfctracker' }, 'ChargePoint')!;
+    expect(comparePrice({ price: p, kw: 120 })).toBeCloseTo(0.2);
+  });
+  it('uses the price for the hour, also across midnight', () => {
+    const p = { perKWh: 0.6, source: 'feed' as const, timeOfDay: [{ start: '22:00', end: '06:00', price_per_kwh: 0.3 }] };
+    expect([priceAt(p, 23 * 60).perKWh, priceAt(p, 60).perKWh, priceAt(p, 720).perKWh]).toEqual([0.3, 0.3, 0.6]);
+  });
+  it('holds 800 V cars back at 250 kW Tesla sites but not at the 500 kW ones', () => {
+    expect([siteKW(EV9_GTLINE, { kw: 250, network: 'Tesla' }), siteKW(EV9_GTLINE, { kw: 500, network: 'Tesla' }), siteKW(EV9_GTLINE, { kw: 350, network: 'EVgo' })]).toEqual([125, 500, 350]);
+  });
+  it('spots a dealer the feed missed, and not a shop with a similar name', () => {
+    expect(soundsLikeDealer('Hamilton Ford', 'Ford Charge', 4)).toBe(true);
+    expect(soundsLikeDealer('Walmart 1065', 'Electrify America', 4)).toBe(false);
+    expect(soundsLikeDealer('Ford City Mall', 'EVgo', 4)).toBe(false);
+    expect(buildStations([{ nrel_id: 5, lat: 30, lon: -97, name: 'X', facility_type: 'CAR_DEALER' }], false)[0].dealer).toBe(true);
+  });
+});
+
+describe('planning', () => {
+  it('needs no stop on a short trip', () => { expect(go(150, []).fastest.stops).toHaveLength(0); });
+
+  it('keeps every limit and adds up', () => {
+    const list = [80, 160, 240, 320, 400, 480, 560, 640].map((k) => station(k));
+    const { fastest: p } = go(700, list);
+    expect(p.stops.length).toBeGreaterThan(1);
+    for (const s of p.stops) { expect(s.arriveSoC).toBeGreaterThanOrEqual(10 - 1e-6); expect(s.departSoC).toBeLessThanOrEqual(90); }
+    expect(p.arrivalSoC).toBeGreaterThanOrEqual(15 - 1e-6);
+    expect(p.totalMinutes).toBeCloseTo(p.driveMinutes + p.chargeMinutes + p.overheadMinutes, 6);
+    expect(p.soc[0]).toEqual([0, 90]);
+  });
+
+  it('says how far the car gets when chargers run out', () => {
+    try { go(900, [station(100)]); expect.unreachable(); } catch (e) { expect(e).toBeInstanceOf(UnreachableError); expect((e as UnreachableError).maxReachKm).toBeGreaterThan(99); }
+  });
+
+  it('stops where the driver said, leaves with what they said, and keeps away from skipped ones', () => {
+    const list = [150, 200, 250, 300, 350].map((k) => station(k));
+    const first = go(500, list).fastest.stops[0].charger.id;
+    const other = list.find((s) => s.id !== first)!;
+    const p = go(500, list, {}, { pinned: [{ id: other.id, departSoC: 72 }], avoided: [first] }).fastest;
+    const stop = p.stops.find((s) => s.charger.id === other.id)!;
+    expect(stop.pinned).toBe(true);
+    expect(stop.departSoC).toBeCloseTo(72);
+    expect(p.stops.some((s) => s.charger.id === first)).toBe(false);
+  });
+
+  it('charges at the hotel and carries on from there', () => {
+    const p = planTrip({ route: straightRoute(500), waypoints: [{ km: 250, dwellMinutes: 600, chargeTo: 90 }], pinned: [], avoided: [], options: options() }, []).fastest;
+    expect(p.stops).toHaveLength(0);
+    expect(p.waypointMinutes).toBe(600);
+    expect(p.arrivalSoC).toBeGreaterThan(15);
+  });
+
+  it('finds the chargers again on the way back', () => {
+    const there = Array.from({ length: 361 }, (_, i) => ({ lat: 30 + i / 111.19, lon: -97 }));
+    const r = routeFromCoordinates([...there, ...there.slice(0, -1).reverse()], 24000, 1);
+    const route = { ...r, points: r.points.map((p) => ({ ...p, speedLimitKmh: 110 })) };
+    const s = station(200);
+    expect(new RouteLocator(route.points, 5).passes(s.lat, s.lon).map((x) => Math.round(x.routeKm / 10) * 10)).toEqual([200, 520]);
+    const p = planTrip({ route, waypoints: [], pinned: [], avoided: [], options: options() }, [s]).fastest;
+    expect(p.stops.map((x) => x.charger.id)).toEqual([s.id, s.id]);
+  });
+
+  it('goes for the cheap one only when it pays after the extra miles', () => {
+    const near = station(200, { price: { perKWh: 0.6, source: 'feed' } });
+    const cheap = station(205, { price: { perKWh: 0.2, source: 'feed' } });
+    const r = go(420, [near, cheap]);
+    expect((r.cheapest ?? r.fastest).stops[0].charger.id).toBe(cheap.id);
+    const far = { ...station(200, { price: { perKWh: 0.58, source: 'feed' } }), lon: -96.86 };
+    expect((go(420, [near, far]).cheapest ?? go(420, [near, far]).fastest).stops[0].charger.id).toBe(near.id);
+  });
+
+  it('fills up past the usual limit before it relies on a dealer', () => {
+    const big = station(60), dealer = station(180, { dealer: true, kw: 50, stalls: 1 });
+    const { fastest: p } = go(370, [big, dealer], { startSoC: 60 });
+    expect(p.stops.map((s) => s.charger.id)).toEqual([big.id]);
+    expect(p.stops[0].departSoC).toBeGreaterThan(90);
+    expect(planCautions(p, options()).map((c) => c.kind)).toContain('full');
+  });
+
+  it('works when the last bit needs less than a normal charge', () => {
+    const p = plan({ route: straightRoute(300), chargers: [charger(150)], model: energyModel(options()), startSoC: 90, targetArrivalSoC: 22, minChargerArrivalSoC: 10 });
+    expect(p.arrivalSoC).toBeGreaterThanOrEqual(22 - 1e-6);
+  });
+});

@@ -28,6 +28,8 @@ export interface Env {
   cities?: { name: string; lat: number; lon: number; rank: number }[];
   /** Set for the private preview. Shown at the top of the panel. */
   preview?: string;
+  /** Two place names to open with when nothing is saved yet. */
+  example?: [string, string];
   /** False where the page has no address that others can open. */
   shareable: boolean;
 }
@@ -84,7 +86,11 @@ export class App {
     }, env.cities);
     this.wire();
     this.paint();
-    void this.replan();
+    if (env.example && !linked && !loadTrip()) void this.show(env.example); else void this.replan();
+  }
+  private async show(names: [string, string]) {
+    const found = await Promise.all(names.map(async (n) => (await this.env.services.search(n, undefined, new AbortController().signal))[0]));
+    if (found.every(Boolean) && !this.trip.points.some(Boolean)) { this.trip.points = found.map((p) => point(p)); void this.replan(); this.list(true); }
   }
   private dotTimer = 0;
 
@@ -155,7 +161,7 @@ export class App {
     let word = '';
     if (road.cheapest && road.pick) { const m = Math.round(road.pick.extraMinutes); word = `Cheapest saves ${dollars(road.pick.netSavings)}${m > 2 ? ` for ${duration(m)} more` : ''}${road.pick.extraKm > 1.6 ? `, after paying for the extra ${distance(road.pick.extraKm, s.miles)}` : ''}.`; }
     else if (fast.stops.length) word = 'The fastest stops are already about the cheapest.';
-    const roads = p.roads.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${p.roads.map((r, i) => { const x = planOf(r, this.trip.mode); return `<button type="button" data-act="road" data-i="${i}" aria-pressed="${i === p.road}"><b>${esc(shortRoad(r.name) || (i ? `Road ${i + 1}` : 'Direct'))}</b><span>${duration(x.totalMinutes)}, ${dollars(x.totalCost)}</span></button>`; }).join('')}</div>` : '';
+    const roads = p.roads.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${p.roads.map((r, i) => { const x = planOf(r, this.trip.mode), same = p.roads.some((q, k) => k !== i && q.name === r.name); return `<button type="button" data-act="road" data-i="${i}" aria-pressed="${i === p.road}"><b>${esc(shortRoad(r.name) || (i ? `Road ${i + 1}` : 'Direct'))}${same ? `, ${distance(r.km, s.miles)}` : ''}</b><span>${duration(x.totalMinutes)}, ${dollars(x.totalCost)}</span></button>`; }).join('')}</div>` : '';
     box.innerHTML = `${fast.stops.length ? `<div class="modes" role="group" aria-label="What matters more">${tab('cheapest', 'Cheapest', cheap)}${tab('fastest', 'Fastest', fast)}</div><p class="hint plain">${word}</p>` : ''}${roads}${this.avoidRow(road)}`;
   }
 

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0 (2026-12-24)
+
+The planner is now something you drag into shape, with the phone apps' 0.6.1 planning behind it.
+
+**Drag and drop**
+- Pull the road on the map to go through somewhere else, move any place, or drag a charging sign onto another charger.
+- Drag stops in the list to reorder them, with the change in time and cost shown while you hold it. Arrow keys work too.
+- A trip bar shows the whole day to scale: driving, charging, stays and night. Pull the end of a charge to make it longer or shorter.
+- Undo, redo, turn the trip around, and put stops in the shortest order.
+- Overnight stays and charging at your own stops.
+
+**Smarter planning**
+- Stations and prices come from the nightly DCFC Tracker feed instead of NREL and typical rates, with a warning when the prices are old.
+- Cheapest and Fastest side by side, with what the cheaper one saves and what it costs in time.
+- Compares up to three roads and adds one that goes by the best chargers.
+- Skips dealers and Tesla sites that don't take your car, and prefers sites with four stalls or more.
+- Says when an adapter would open a way through, or how far the car gets.
+- A trip that comes back the same road can use the same chargers again.
+- Toll stretches in purple with their miles, and how much longer it takes to avoid them. Toll prices aren't shown, since no free source has them.
+- Avoid tolls, highways and ferries.
+
+**Getting it to the car**
+- A code to scan for Apple Maps, Google Maps or this page, with every charging stop in it.
+
+**Look**
+- A highway sign for the trip, light and dark, built for a computer and for a phone.
+
+**Changed or gone**
+- No Mapbox and no key in the page. That also drops live traffic and the turn by turn list from 0.4.0.
+- The car's numbers can't be edited any more, apart from energy use, port and adapters.
+- Hills come from terrain tiles, and speeds from the road service, so plans need far fewer requests.
+
 ## 0.4.0 — 2026-10-13
 
 - Routing uses Mapbox Directions (driving-traffic) when a Mapbox token is configured, with OSRM as the fallback.

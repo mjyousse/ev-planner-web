@@ -26,7 +26,7 @@ export function parseOsrm(j: any): Leg[][] {
       else end = nearestIndex(coords, j.waypoints?.[k + 1]?.location, i);
       const part = coords.slice(i, end + 1);
       i = end;
-      const road = roadName(String(l.summary ?? '').split(',')[0]);
+      const road = roadName(longest(l.steps) ?? String(l.summary ?? '').split(',')[0]);
       return { coords: part.length > 1 ? part : [part[0], part[0]], km: l.distance / 1000, seconds: l.duration, limits: exact ? l.annotation.speed.map(toLimit) : undefined, road };
     });
   });
@@ -34,6 +34,13 @@ export function parseOsrm(j: any): Leg[][] {
 
 /** "I 10" as people write it. */
 export const roadName = (n: string) => n.trim().replace(/^(I|US) (\d+)/, (_, k, d) => (k === 'I' ? `I-${d}` : `US ${d}`)).replace(/^(?:[A-Z][a-z]+ )*State (?:Highway|Route|Road) (\d+)/, 'Hwy $1');
+
+/** The road number that covers the most miles, so it says I-40 and not Needles Freeway. */
+function longest(steps: any[] | undefined): string | undefined {
+  const by = new Map<string, number>();
+  for (const s of steps ?? []) { const n = String(s.ref ?? '').split(/[;,]/)[0].trim(); if (n) by.set(n, (by.get(n) ?? 0) + s.distance); }
+  return [...by].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
 
 function nearestIndex(coords: [number, number][], to: [number, number] | undefined, from: number): number {
   if (!to) return coords.length - 1;

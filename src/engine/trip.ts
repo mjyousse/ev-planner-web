@@ -34,7 +34,7 @@ export interface TripOptions {
 
 export interface CheaperPick { netSavings: number; extraKm: number; extraMinutes: number }
 
-export type Caution = { kind: 'filters' | 'corridor' | 'dealer' | 'full'; text: string };
+export type Caution = { kind: 'filters' | 'corridor' | 'dealer' | 'full' | 'tesla'; text: string };
 
 export interface TripResult {
   fastest: TripPlan;
@@ -107,12 +107,15 @@ export interface TripRequest {
 }
 
 /** What to watch out for in one plan's stops. */
-export function planCautions(p: TripPlan, o: Pick<TripOptions, 'skipDealers' | 'maxChargeSoC'>): Caution[] {
+export function planCautions(p: TripPlan, o: Pick<TripOptions, 'skipDealers' | 'maxChargeSoC' | 'vehicle'>): Caution[] {
   const own = p.stops.filter((x) => !x.pinned), out: Caution[] = [];
   const dealers = own.filter((x) => x.charger.dealer).length;
-  if (own.some((x) => x.charger.detourKm > NEAR_KM)) out.push({ kind: 'corridor', text: 'No charger close to the road was enough, so one stop is farther off it.' });
+  const off = Math.max(0, ...own.map((x) => x.charger.detourKm)) * 1.25;
+  if (off > 6.5) out.push({ kind: 'corridor', text: `One stop is about ${Math.round(off / KM_PER_MILE)} miles off your road. The way there and back is counted.` });
   if (o.skipDealers && dealers) out.push({ kind: 'dealer', text: dealers === 1 ? 'One stop is at a car dealer, because nothing else fits there. Call to check it’s open to visitors.' : `${dealers} stops are at car dealers, because nothing else fits there. Call to check they’re open to visitors.` });
   if (own.some((x) => x.departSoC > o.maxChargeSoC + 0.5)) out.push({ kind: 'full', text: `Chargers are far apart here, so it charges past your ${Math.round(o.maxChargeSoC)}% limit.` });
+  const unsure = p.stops.filter((x) => teslaSiteOpen(x.charger, isTeslaCar(o.vehicle)) === 'unconfirmed').length;
+  if (unsure) out.push({ kind: 'tesla', text: `${unsure === 1 ? 'One Tesla site here isn’t' : `${unsure} Tesla sites here aren’t`} confirmed for other cars. Most this fast are, but look in Tesla’s app before you count on ${unsure === 1 ? 'it' : 'them'}.` });
   return out;
 }
 
@@ -159,7 +162,7 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
   const result: TripResult = { fastest, cautions, nearby: all };
   const chargers = used.chargers === base.chargers ? filtered : used.chargers;
   // Money first: about free time at first, then more value on time until the extra minutes fit the limit.
-  for (const vot of [1, 6, 12, 24, 40]) {
+  for (const vot of [1, 4, 8, 14, 22, 32, 45]) {
     let c: TripPlan;
     try { c = plan({ ...used, chargers, valueOfTimePerHour: vot, detourCostPerKm: o.operatingCostPerMile / KM_PER_MILE, pruneByPrice: true }); } catch { break; }
     const p = compare(fastest, c, o);

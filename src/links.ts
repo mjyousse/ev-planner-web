@@ -15,7 +15,7 @@ export function navStops(points: TripPoint[], road: Pick<Road, 'pointKm'>, plan:
   return all.map(({ km: _, ...s }) => s);
 }
 
-const at = (s: LatLon) => `${s.lat.toFixed(6)},${s.lon.toFixed(6)}`;
+const at = (s: LatLon) => `${s.lat.toFixed(5)},${s.lon.toFixed(5)}`;
 
 /** Google Maps takes nine stops between the ends, so longer trips come in parts that pick up where the last one ended. */
 export function googleLinks(stops: NavStop[], avoid: Avoid): string[] {

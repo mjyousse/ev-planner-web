@@ -308,7 +308,7 @@ export class Session {
       const { done } = await this.solve(trip, points, better.extra, better.roads, s, leaveAt, options);
       for (const r of done) r.name = 'Best chargers';
       const quickest = Math.min(...list.map((r) => r.fastest.totalMinutes));
-      return [...list, ...done.filter((r) => r.fastest.totalMinutes < quickest * 1.2 && list.every((x) => Math.abs(x.km - r.km) > 4))].slice(0, 4);
+      return [...list, ...done.filter((r) => r.fastest.totalMinutes < quickest * 1.12 && list.every((x) => Math.abs(x.km - r.km) > 4))].slice(0, 4);
     };
     first.done = await withBetter(first.done);
     if (!first.done.length) {

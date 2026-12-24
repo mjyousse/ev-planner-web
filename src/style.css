@@ -162,6 +162,7 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 #bar { background: var(--surface); border-top: 1px solid var(--line); padding: 15px 16px 9px; user-select: none; -webkit-user-select: none; }
 .lane { position: relative; height: 34px; }
 .lane > * { position: absolute; }
+.lane::before { content: ''; position: absolute; left: 0; right: 0; top: 12px; height: 10px; border-radius: 5px; background: var(--drive); }
 .lane .drive { top: 12px; height: 10px; background: var(--drive); }
 .lane .drive:first-of-type { border-radius: 5px 0 0 5px; }
 .lane .toll { top: 12px; height: 10px; background: var(--toll); pointer-events: none; }
@@ -194,6 +195,8 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 .city::before { content: ''; position: absolute; left: -8px; top: 7px; width: 5px; height: 5px; border-radius: 9px; background: var(--ink); }
 #pop { position: absolute; z-index: 5; width: max-content; max-width: min(310px, calc(100% - 16px)); background: var(--surface); border-radius: 15px; padding: 12px 14px; box-shadow: var(--shade), 0 0 0 1px var(--line); }
 #pop > b { font: 700 16.5px/1.3 var(--num); display: block; } #pop small { color: var(--muted); font-size: 13.5px; display: block; } #pop p { margin-top: 5px; font-size: 14px; } #pop .acts { margin-top: 10px; }
+.pin, .sign-pin, .spot { z-index: 2; }
+.maplibregl-ctrl.maplibregl-ctrl-attrib { background: var(--surface); color: var(--muted); } .maplibregl-ctrl-attrib a { color: inherit; } @media (prefers-color-scheme: dark) { .maplibregl-ctrl-attrib-button { filter: invert(1); } }
 .nomap { padding: 30px; color: var(--muted); }
 /* maplibre */
 .whole button { display: grid !important; place-items: center; color: var(--ink); } .whole .i { width: 17px; height: 17px; }
@@ -226,6 +229,7 @@ legend { float: left; width: 100%; font: 700 16px/1.2 var(--num); padding: 0; } 
   main { order: -1; height: 56dvh; position: sticky; top: 0; }
   .panel { overflow: visible; border-radius: 22px 22px 0 0; margin-top: -14px; padding-top: 16px; box-shadow: 0 -4px 18px rgb(0 0 0 / .14); min-height: 60dvh; }
   #bar { padding-bottom: 20px; }
+  .sign-pin { padding: 5px 8px 3px; } .sign-pin span { display: none; }
   .search input, .num input, select { font-size: 16px; }
   .place { padding-top: 13px; padding-bottom: 13px; }
 }

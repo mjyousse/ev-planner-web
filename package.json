@@ -1,16 +1,20 @@
 {
   "name": "ev-planner-web",
-  "version": "0.4.0",
-  "description": "EV road-trip planner for the browser",
+  "version": "0.7.0",
+  "description": "EV road trip planner you drag into shape",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "try": "ENTRY=single vite build -c vite.single.config.ts",
+    "preview:private": "ENTRY=preview vite build -c vite.single.config.ts"
   },
   "author": "Mohammad Youssef",
   "license": "MIT",
   "devDependencies": {
+    "@types/node": "^22.20.8",
+    "jsdom": "^25.0.1",
     "typescript": "5.6",
     "vite": "^5.4.21",
     "vitest": "^2.1.9"

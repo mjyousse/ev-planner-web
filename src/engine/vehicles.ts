@@ -25,11 +25,14 @@ export interface VehicleProfile {
   /** The car's charge port, and the adapters the driver carries. NACS with no adapter unless changed. */
   port: Plug;
   adapters: Plug[];
-  /** Most this car takes at a 400 V class Tesla site, kW. 800 V cars charge slower there than their curve says. */
+  /** Most this car draws at Tesla's 400 V class sites, kW. The 500 kW ones reach 800 V and don't hold it back. */
   teslaCapKW?: number;
 }
 
 export const isTeslaCar = (v: Pick<VehicleProfile, 'id'>) => v.id.startsWith('tesla-');
+
+/** What a site can really give this car, kW. */
+export const siteKW = (v: Pick<VehicleProfile, 'teslaCapKW'>, c: { kw: number; network: string }) => (v.teslaCapKW && c.kw < 400 && c.network.toLowerCase().includes('tesla') ? Math.min(c.kw, v.teslaCapKW) : c.kw);
 
 export const capacityText = (v: VehicleProfile) =>
   v.grossKWh && v.grossKWh > v.usableKWh ? `${v.grossKWh.toFixed(1)} kWh (${Math.round(v.usableKWh)} usable)` : `${Math.round(v.usableKWh)} kWh`;
@@ -52,8 +55,8 @@ export function chargePowerKW(p: VehicleProfile, soc: number): number {
 
 const pts = (arr: [number, number][]): CurvePoint[] => arr.map(([soc, kw]) => ({ soc, kw }));
 
-/** InsideEVs measured about 126 kW on a 2026 EV9 at a V3 Supercharger. The other 800 V Hyundai and Kia cars share the platform. */
-const EGMP_TESLA_KW = 126;
+/** InsideEVs measured a peak near 126 kW on a 2026 EV9. With the charger loss this gives 34 minutes from 10 to 80%, as Kia says. Same as the phone apps. */
+const EGMP_TESLA_KW = 125;
 const EGMP = /^(kia-ev[69]|hyundai-ioniq[569])/;
 
 /** 2026 Kia EV9 GT-Line AWD: 99.8 kWh gross (Kia), 96 kWh usable (EV Database), 800 V, 10–80% in about 24 min. */

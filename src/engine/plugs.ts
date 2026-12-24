@@ -20,9 +20,9 @@ export function parsePlugs(list: string[]): Plug[] {
 export const plugFits = (station: Plug[], port: Plug, adapters: Plug[]) =>
   !station.length || station.some((p) => p === port || adapters.includes(p));
 
-/** "NACS", "CCS1 with your adapter", or undefined when the listing has no plug. */
+/** "NACS", "CCS with your adapter", or undefined when the listing has no plug. */
 export function plugToUse(station: Plug[], port: Plug, adapters: Plug[]): string | undefined {
   if (station.includes(port)) return port;
   const a = station.find((p) => adapters.includes(p));
-  return a && `${a} with your adapter`;
+  return a && `${a === 'CCS1' ? 'CCS' : a} with your adapter`;
 }
