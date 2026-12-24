@@ -1,0 +1,290 @@
+import maplibregl, { type GeoJSONSource, type LngLatLike, type Map as MLMap, type MapMouseEvent, type MapTouchEvent, type StyleSpecification } from 'maplibre-gl';
+import { fastDistanceKm, type LatLon } from '../engine/geo';
+import type { TripPlan } from '../engine/planner';
+import type { Station } from '../engine/pricing';
+import { comparePrice } from '../engine/pricing';
+import type { Road } from '../session';
+import type { TripPoint } from '../store';
+import { ROUTE } from './look';
+import { esc } from '../format';
+
+export interface MapEvents {
+  /** The road or a pin is being dragged. `done` is the drop. */
+  bend(leg: number, at: LatLon, done: boolean): void;
+  movePoint(index: number, at: LatLon, done: boolean): void;
+  swapCharger(from: number, to: Station): void;
+  openCharger(s: Station): void;
+  openStop(id: number): void;
+  tapMap(at: LatLon, screen: { x: number; y: number }): void;
+  hoverRoad(km: number | undefined): void;
+  /** Somewhere new came into view. Corners of what shows, only when zoomed in enough to care about chargers. */
+  look(points: LatLon[]): void;
+}
+
+const NONE: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+const line = (coordinates: [number, number][], properties: Record<string, unknown> = {}): GeoJSON.Feature => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates } });
+
+export class MapView {
+  readonly map?: MLMap;
+  private pins: maplibregl.Marker[] = [];
+  private ghost?: maplibregl.Marker;
+  private spot?: maplibregl.Marker;
+  private stations: Station[] = [];
+  private usable = new Set<number>();
+  private road?: Road;
+  private ready = false;
+  private late: (() => void)[] = [];
+  /** True while something on the map is held, so a refresh doesn't rebuild the pin under the finger. */
+  holding = false;
+
+  constructor(box: HTMLElement, private style: (dark: boolean) => StyleSpecification, private on: MapEvents, private cities: { name: string; lat: number; lon: number; rank: number }[] = []) {
+    const dark = matchMedia('(prefers-color-scheme: dark)');
+    try {
+      this.map = new maplibregl.Map({ container: box, style: style(dark.matches), bounds: [[-124, 25.5], [-67.500, 49]], fitBoundsOptions: { padding: 24 }, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, maxPitch: 0 });
+    } catch {
+      box.innerHTML = '<p class="nomap">This browser can’t draw the map. Planning and dragging in the list still work.</p>';
+      return;
+    }
+    const m = this.map;
+    m.touchZoomRotate.disableRotation();
+    m.addControl({ onAdd: () => {
+      const d = document.createElement('div');
+      d.className = 'maplibregl-ctrl maplibregl-ctrl-group whole';
+      d.innerHTML = '<button type="button" aria-label="Show the whole trip" title="Show the whole trip"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>';
+      d.onclick = () => { if (this.road) this.fit(this.road.coords.filter((_, i, a) => i % 40 === 0 || i === a.length - 1)); };
+      return d;
+    }, onRemove: () => {} }, 'bottom-right');
+    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+    const start = () => { this.layers(); this.ready = true; this.late.splice(0).forEach((f) => f()); };
+    m.on('load', start);
+    dark.addEventListener('change', () => { this.ready = false; m.setStyle(style(dark.matches)); m.once('style.load', () => { start(); this.dots(); if (this.last) this.show(...this.last); }); });
+    this.gestures();
+    m.on('moveend', () => {
+      if (m.getZoom() < 6.5) return;
+      const b = m.getBounds(), out: LatLon[] = [];
+      for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) out.push({ lat: b.getSouth() + ((b.getNorth() - b.getSouth()) * i) / 4, lon: b.getWest() + ((b.getEast() - b.getWest()) * j) / 4 });
+      on.look(out);
+    });
+    if (cities.length) { this.nameCities(); m.on('moveend', () => this.nameCities()); }
+  }
+
+  private when(f: () => void) { if (!this.map) return; if (this.ready) f(); else this.late.push(f); }
+  private set(id: string, features: GeoJSON.Feature[]) { (this.map!.getSource(id) as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features }); }
+
+  private layers() {
+    const m = this.map!;
+    if (m.getSource('ribbon')) return;
+    for (const id of ['others', 'ribbon', 'tolls', 'hit', 'rubber', 'chargers']) m.addSource(id, { type: 'geojson', data: NONE });
+    const round = { 'line-cap': 'round', 'line-join': 'round' } as const;
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const w = (add: number) => ['interpolate', ['linear'], ['zoom'], 4, 3.5 + add, 10, 6 + add] as any;
+    m.addLayer({ id: 'chargers', type: 'circle', source: 'chargers', minzoom: 5.2, paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['case', ['get', 'near'], 2.4, 1.3], 10, ['case', ['get', 'near'], 7, 4.5]] as any,
+      'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark ? '#0E1310' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
+    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark ? '#7C8A81' : '#87928A', 'line-width': 4, 'line-opacity': 0.75 } });
+    m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#04120B' : '#0A3B25', 'line-width': w(3.5) } });
+    m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': ROUTE, 'line-width': w(0) } });
+    m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
+    m.addLayer({ id: 'rubber', type: 'line', source: 'rubber', layout: round, paint: { 'line-color': dark ? '#F2F4F1' : '#0F1512', 'line-width': 2.5, 'line-dasharray': [1.5, 2] } });
+    m.addLayer({ id: 'hit', type: 'line', source: 'hit', layout: round, paint: { 'line-color': '#000', 'line-width': 26, 'line-opacity': 0 } });
+  }
+
+  // Chargers
+
+  setStations(list: Station[], usable: Set<number>) { this.stations = list; this.usable = usable; this.dots(); }
+  private near = new Set<number>();
+  private dots() {
+    this.when(() => this.set('chargers', this.stations.filter((s) => this.usable.has(s.id)).map((s) => {
+      const p = comparePrice(s);
+      const color = s.price.source === 'estimate' ? '#8A948D' : p < 0.4 ? '#17A35C' : p < 0.55 ? '#C98A12' : '#C2452D';
+      return { type: 'Feature', properties: { id: s.id, color, near: this.near.has(s.id) }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } };
+    })));
+  }
+
+  // The trip
+
+  private last?: [TripPoint[], Road[], number, TripPlan];
+  show(points: TripPoint[], roads: Road[], chosen: number, plan: TripPlan) {
+    this.last = [points, roads, chosen, plan];
+    const road = roads[chosen];
+    this.road = road;
+    this.near = new Set(road.nearby.map((c) => c.id));
+    this.dots();
+    this.when(() => {
+      this.set('others', roads.filter((_, i) => i !== chosen).map((r) => line(r.coords)));
+      this.set('ribbon', [line(road.coords)]);
+      this.set('tolls', (road.tolls ?? []).flatMap((t) => t.pieces.map((p) => line(p))));
+      this.set('hit', [line(road.coords)]);
+      this.set('rubber', []);
+      this.map!.setPaintProperty('ribbon', 'line-opacity', 1);
+    });
+    if (!this.holding) this.place(points, plan);
+  }
+
+  clear(points: (TripPoint | null)[]) {
+    this.last = undefined; this.road = undefined; this.near = new Set(); this.dots();
+    this.when(() => { for (const s of ['others', 'ribbon', 'tolls', 'hit', 'rubber']) this.set(s, []); });
+    this.place(points.filter((p): p is TripPoint => !!p), undefined, points);
+  }
+
+  /** When there is no plan: green as far as the car gets, then gray. */
+  gap(coords: [number, number][], reachKm: number) {
+    let km = 0, i = 1;
+    for (; i < coords.length && km < reachKm; i++) km += fastDistanceKm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
+    this.when(() => { this.set('others', [line(coords)]); this.set('ribbon', i > 2 ? [line(coords.slice(0, i))] : []); });
+    this.fit(coords);
+  }
+
+  /** Straight dashes through the places while their order is being changed. */
+  sketch(points: LatLon[]) { this.when(() => { this.set('rubber', points.length > 1 ? [line(points.map((p) => [p.lon, p.lat]))] : []); this.map!.setPaintProperty('ribbon', 'line-opacity', points.length ? 0.35 : 1); }); }
+
+  private place(points: TripPoint[], plan?: TripPlan, all: (TripPoint | null)[] = points) {
+    const m = this.map;
+    if (!m) return;
+    this.pins.splice(0).forEach((p) => p.remove());
+    let n = 0;
+    all.forEach((p, i) => {
+      if (!p) return;
+      const kind = i === 0 ? 'start' : i === all.length - 1 ? 'end' : p.via ? 'via' : 'stop';
+      const el = document.createElement('button');
+      el.className = `pin ${kind}`;
+      el.type = 'button';
+      el.setAttribute('aria-label', `${p.name}. Drag to move it.`);
+      if (kind === 'stop') el.textContent = String.fromCharCode(65 + n++);
+      const marker = new maplibregl.Marker({ element: el, draggable: true, anchor: 'center' }).setLngLat([p.lon, p.lat]).addTo(m);
+      const at = () => { const l = marker.getLngLat(); return { lat: l.lat, lon: l.lng }; };
+      marker.on('dragstart', () => { this.holding = true; el.classList.add('held'); });
+      marker.on('drag', () => this.on.movePoint(i, at(), false));
+      marker.on('dragend', () => { this.holding = false; el.classList.remove('held'); this.on.movePoint(i, at(), true); });
+      this.pins.push(marker);
+    });
+    plan?.stops.forEach((s, i) => {
+      const el = document.createElement('button');
+      el.className = `sign-pin${s.pinned ? ' chosen' : ''}`;
+      el.type = 'button';
+      el.innerHTML = `<b>${i + 1}</b><span>${Math.round(s.chargeMinutes)} min</span>`;
+      el.setAttribute('aria-label', `Charging stop ${i + 1}, ${s.charger.name}. Drag onto another charger to use that one.`);
+      const home: LngLatLike = [s.charger.lon, s.charger.lat];
+      const marker = new maplibregl.Marker({ element: el, draggable: true, anchor: 'bottom', offset: [0, -7] }).setLngLat(home).addTo(m);
+      let target: Station | undefined, moved = false;
+      marker.on('dragstart', () => { this.holding = true; moved = true; el.classList.add('held'); });
+      marker.on('drag', () => {
+        const l = marker.getLngLat();
+        target = this.nearestCharger({ lat: l.lat, lon: l.lng }, 46);
+        this.point(target && target.id !== s.charger.id ? target : undefined, target ? `${esc(target.name)}` : undefined);
+      });
+      marker.on('dragend', () => {
+        this.holding = false; el.classList.remove('held'); this.point();
+        setTimeout(() => { moved = false; }, 50);
+        if (target && target.id !== s.charger.id) this.on.swapCharger(s.charger.id, target); else marker.setLngLat(home);
+      });
+      el.addEventListener('click', (e) => { e.stopPropagation(); if (!moved) this.on.openStop(s.charger.id); });
+      this.pins.push(marker);
+    });
+  }
+
+  nearestCharger(at: LatLon, withinPx: number): Station | undefined {
+    const m = this.map!, p = m.project([at.lon, at.lat]);
+    let best: Station | undefined, d = withinPx;
+    for (const s of this.stations) {
+      if (!this.usable.has(s.id) || Math.abs(s.lat - at.lat) > 3) continue;
+      const q = m.project([s.lon, s.lat]), x = Math.hypot(q.x - p.x, q.y - p.y);
+      if (x < d) { d = x; best = s; }
+    }
+    return best;
+  }
+
+  /** A ring on one spot, with an optional label. Used for the chart's cursor and for the charger under a dragged pin. */
+  point(at?: LatLon, label?: string) {
+    if (!this.map) return;
+    if (!at) { this.spot?.remove(); this.spot = undefined; return; }
+    if (!this.spot) { const el = document.createElement('div'); el.className = 'spot'; this.spot = new maplibregl.Marker({ element: el }).setLngLat([at.lon, at.lat]).addTo(this.map); }
+    this.spot.setLngLat([at.lon, at.lat]);
+    this.spot.getElement().innerHTML = label ? `<span>${label}</span>` : '';
+  }
+
+  fit(coords: [number, number][]) {
+    if (!this.map || !coords.length) return;
+    this.map.resize();
+    const b = new maplibregl.LngLatBounds();
+    for (const c of coords) b.extend(c);
+    const small = this.map.getContainer().clientWidth < 600;
+    this.map.fitBounds(b, { padding: small ? 34 : { top: 70, bottom: 50, left: 60, right: 70 }, maxZoom: 12, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 700 });
+  }
+  flyTo(at: LatLon) { this.map?.easeTo({ center: [at.lon, at.lat], zoom: Math.max(this.map.getZoom(), 10.5), duration: 600 }); }
+
+  private gestures() {
+    const m = this.map!;
+    const kmAt = (at: LatLon) => {
+      const pts = this.road?.route.points ?? [];
+      let best = 0, d = Infinity;
+      pts.forEach((p, i) => { const x = fastDistanceKm(at.lat, at.lon, p.lat, p.lon); if (x < d) { d = x; best = i; } });
+      return pts[best]?.km ?? 0;
+    };
+    const ll = (e: { lngLat: { lat: number; lng: number } }) => ({ lat: e.lngLat.lat, lon: e.lngLat.lng });
+
+    // Pulling the road: press on the line and drag it to where you want to go through.
+    const grab = (e: MapMouseEvent | MapTouchEvent) => {
+      if (!this.road || ('points' in e && e.points.length > 1) || ('button' in e.originalEvent && e.originalEvent.button !== 0)) return;
+      const km = kmAt(ll(e));
+      const leg = Math.max(0, this.road.pointKm.findIndex((x) => x > km) - 1);
+      const from = e.point;
+      let on = false;
+      e.preventDefault();
+      const move = (x: MapMouseEvent | MapTouchEvent) => {
+        if (!on && Math.hypot(x.point.x - from.x, x.point.y - from.y) < 6) return;
+        if (!on) {
+          on = true; this.holding = true;
+          const el = document.createElement('div'); el.className = 'pin via held';
+          this.ghost = new maplibregl.Marker({ element: el }).setLngLat(x.lngLat).addTo(m);
+        }
+        this.ghost!.setLngLat(x.lngLat);
+        this.on.bend(leg, ll(x), false);
+      };
+      const up = (x: MapMouseEvent | MapTouchEvent) => {
+        m.off('mousemove', move); m.off('touchmove', move); m.off('mouseup', up); m.off('touchend', up); m.off('touchcancel', up);
+        this.holding = false;
+        const at = this.ghost?.getLngLat();
+        this.ghost?.remove(); this.ghost = undefined;
+        if (on && at) { this.justDragged = Date.now(); this.on.bend(leg, { lat: at.lat, lon: at.lng }, true); }
+        void x;
+      };
+      m.on('mousemove', move); m.on('touchmove', move); m.on('mouseup', up); m.on('touchend', up); m.on('touchcancel', up);
+    };
+    m.on('mousedown', 'hit', (e) => { if (!this.over(e.point, ['chargers'])) grab(e); });
+    m.on('touchstart', 'hit', grab);
+    m.on('mousemove', 'hit', (e) => { if (this.holding) return; m.getCanvas().style.cursor = 'grab'; const km = kmAt(ll(e)); this.on.hoverRoad(km); });
+    m.on('mouseleave', 'hit', () => { m.getCanvas().style.cursor = ''; this.on.hoverRoad(undefined); });
+    m.on('mouseenter', 'chargers', () => { m.getCanvas().style.cursor = 'pointer'; });
+    m.on('mouseleave', 'chargers', () => { m.getCanvas().style.cursor = ''; });
+    m.on('click', (e) => {
+      if (Date.now() - this.justDragged < 250) return;
+      const id = this.over(e.point, ['chargers'], 6);
+      const s = id != null ? this.stations.find((x) => x.id === id) : undefined;
+      if (s) this.on.openCharger(s); else this.on.tapMap(ll(e), { x: e.point.x, y: e.point.y });
+    });
+  }
+  private justDragged = 0;
+  private over(p: { x: number; y: number }, layers: string[], pad = 3): number | undefined {
+    const m = this.map!;
+    if (!this.ready || !m.getLayer(layers[0])) return undefined;
+    return m.queryRenderedFeatures([[p.x - pad, p.y - pad], [p.x + pad, p.y + pad]], { layers })[0]?.properties?.id;
+  }
+
+  private names: maplibregl.Marker[] = [];
+  private nameCities() {
+    const m = this.map!, z = m.getZoom(), b = m.getBounds();
+    this.names.splice(0).forEach((n) => n.remove());
+    const taken: { x: number; y: number }[] = [];
+    for (const c of this.cities) {
+      if (taken.length > 45) break;
+      if (!b.contains([c.lon, c.lat]) || c.rank > z * 1.5 - 1) continue;
+      const p = m.project([c.lon, c.lat]);
+      if (taken.some((t) => Math.abs(t.x - p.x) < 86 && Math.abs(t.y - p.y) < 24)) continue;
+      taken.push(p);
+      const el = document.createElement('div');
+      el.className = 'city'; el.textContent = c.name;
+      this.names.push(new maplibregl.Marker({ element: el, anchor: 'left', offset: [5, 0] }).setLngLat([c.lon, c.lat]).addTo(m));
+    }
+  }
+}

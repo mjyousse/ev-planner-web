@@ -1,3 +1,5 @@
+import type { Plug } from './plugs';
+
 export interface CurvePoint { soc: number; kw: number }
 
 export interface VehicleProfile {
@@ -20,7 +22,14 @@ export interface VehicleProfile {
   builtIn: boolean;
   /** Gross (nominal) pack energy published by the maker, display only. Planning uses usableKWh. */
   grossKWh?: number;
+  /** The car's charge port, and the adapters the driver carries. NACS with no adapter unless changed. */
+  port: Plug;
+  adapters: Plug[];
+  /** Most this car takes at a 400 V class Tesla site, kW. 800 V cars charge slower there than their curve says. */
+  teslaCapKW?: number;
 }
+
+export const isTeslaCar = (v: Pick<VehicleProfile, 'id'>) => v.id.startsWith('tesla-');
 
 export const capacityText = (v: VehicleProfile) =>
   v.grossKWh && v.grossKWh > v.usableKWh ? `${v.grossKWh.toFixed(1)} kWh (${Math.round(v.usableKWh)} usable)` : `${Math.round(v.usableKWh)} kWh`;
@@ -43,26 +52,30 @@ export function chargePowerKW(p: VehicleProfile, soc: number): number {
 
 const pts = (arr: [number, number][]): CurvePoint[] => arr.map(([soc, kw]) => ({ soc, kw }));
 
+/** InsideEVs measured about 126 kW on a 2026 EV9 at a V3 Supercharger. The other 800 V Hyundai and Kia cars share the platform. */
+const EGMP_TESLA_KW = 126;
+const EGMP = /^(kia-ev[69]|hyundai-ioniq[569])/;
+
 /** 2026 Kia EV9 GT-Line AWD: 99.8 kWh gross (Kia), 96 kWh usable (EV Database), 800 V, 10–80% in about 24 min. */
 export const EV9_GTLINE: VehicleProfile = {
   id: 'kia-ev9-gtline-awd-2026', name: 'Kia EV9', trim: 'GT-Line AWD · 2026',
   usableKWh: 96, referenceWhPerKm: 235, curbMassKg: 2650, extraWeightKg: 0, maxChargeKW: 215,
   curve: pts([[0, 140], [5, 180], [10, 205], [20, 212], [30, 210], [40, 200], [50, 185], [60, 165], [70, 145], [75, 125], [80, 100], [85, 75], [90, 50], [95, 30], [100, 12]]),
-  acceptsTesla: true, cdA: 0.28 * 2.95, builtIn: true, grossKWh: 99.8,
+  acceptsTesla: true, cdA: 0.28 * 2.95, teslaCapKW: EGMP_TESLA_KW, builtIn: true, grossKWh: 99.8, port: 'NACS', adapters: [],
 };
 
 export const IONIQ5_LR: VehicleProfile = {
   id: 'hyundai-ioniq5-lr-awd-2025', name: 'Hyundai Ioniq 5', trim: 'Long Range AWD · 2025',
   usableKWh: 80, referenceWhPerKm: 190, curbMassKg: 2160, extraWeightKg: 0, maxChargeKW: 235,
   curve: pts([[0, 150], [10, 225], [20, 232], [30, 230], [40, 225], [50, 215], [60, 200], [70, 175], [75, 150], [80, 110], [90, 55], [100, 12]]),
-  acceptsTesla: true, cdA: 0.288 * 2.6, builtIn: true,
+  acceptsTesla: true, cdA: 0.288 * 2.6, teslaCapKW: EGMP_TESLA_KW, builtIn: true, port: 'NACS', adapters: [],
 };
 
 export const MODELY_LR: VehicleProfile = {
   id: 'tesla-modely-lr-awd', name: 'Tesla Model Y', trim: 'Long Range AWD',
   usableKWh: 75, referenceWhPerKm: 155, curbMassKg: 1980, extraWeightKg: 0, maxChargeKW: 250,
   curve: pts([[0, 170], [10, 250], [20, 240], [30, 200], [40, 170], [50, 140], [60, 115], [70, 95], [80, 75], [90, 45], [100, 15]]),
-  acceptsTesla: true, cdA: 0.23 * 2.6, builtIn: true,
+  acceptsTesla: true, cdA: 0.23 * 2.6, builtIn: true, port: 'NACS', adapters: [],
 };
 
 type Spec = [id: string, name: string, trim: string, usable: number, whPerKm: number, massKg: number, maxKW: number, curve: [number, number][], tesla: boolean, cdA: number, gross?: number];
@@ -86,6 +99,7 @@ const SPECS: Spec[] = [
 
 export const MORE_VEHICLES: VehicleProfile[] = SPECS.map(([id, name, trim, usableKWh, referenceWhPerKm, curbMassKg, maxChargeKW, curve, acceptsTesla, cdA, grossKWh]) => ({
   id, name, trim, usableKWh, referenceWhPerKm, curbMassKg, extraWeightKg: 0, maxChargeKW, curve: pts(curve), acceptsTesla, cdA, builtIn: true, grossKWh,
+  port: 'NACS' as const, adapters: [], teslaCapKW: EGMP.test(id) ? EGMP_TESLA_KW : undefined,
 }));
 
 export const BUILT_INS: VehicleProfile[] = [EV9_GTLINE, IONIQ5_LR, MODELY_LR, ...MORE_VEHICLES];

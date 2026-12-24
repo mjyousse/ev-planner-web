@@ -1,19 +1,21 @@
-export const KM_PER_MI = 1.609344;
-export const mi = (km: number) => km / KM_PER_MI;
-export const fmtMi = (km: number) => `${Math.round(mi(km))} mi`;
-export const fmtMph = (kmh: number) => `${Math.round(mi(kmh))} mph`;
-export const fmtPct = (p: number) => `${Math.round(p)}%`;
-export const fmtMoney = (d: number) => `$${d.toFixed(2)}`;
-export const fmtF = (c?: number) => (c === undefined ? '—' : `${Math.round((c * 9) / 5 + 32)}°F`);
-export function fmtDuration(min: number): string {
-  const m = Math.round(min);
+const KM_PER_MI = 1.609344;
+export const esc = (s: string) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+export const pct = (p: number) => `${Math.round(p)}%`;
+export const money = (d: number) => `$${d.toFixed(2)}`;
+export const dollars = (d: number) => (d >= 100 ? `$${Math.round(d)}` : `$${d.toFixed(2)}`);
+export const distance = (km: number, miles: boolean) => { const v = miles ? km / KM_PER_MI : km; return `${v < 10 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v).toLocaleString('en-US')} ${miles ? 'mi' : 'km'}`; };
+export function duration(min: number): string {
+  const m = Math.max(0, Math.round(min));
   if (m < 60) return `${m} min`;
-  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+  return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
 }
-export function fmtWind(headwindMs: number): string {
-  const mph = Math.abs(headwindMs) * 2.23694;
-  if (mph < 1) return 'calm';
-  return `${Math.round(mph)} mph ${headwindMs > 0 ? 'headwind' : 'tailwind'}`;
+export const temperature = (c: number, miles: boolean) => (miles ? `${Math.round((c * 9) / 5 + 32)}°F` : `${Math.round(c)}°C`);
+export function wind(headMs: number, miles: boolean): string | undefined {
+  const v = Math.abs(headMs) * (miles ? 2.23694 : 3.6);
+  return v < (miles ? 3 : 5) ? undefined : `${Math.round(v)} ${miles ? 'mph' : 'km/h'} ${headMs > 0 ? 'headwind' : 'tailwind'}`;
 }
-export const fmtClock = (d: Date) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+export const clock = (ms: number, zone?: string) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: zone });
+export const weekday = (ms: number, zone?: string) => new Date(ms).toLocaleDateString('en-US', { weekday: 'short', timeZone: zone });
+export const monthDay = (ms: number | string, zone?: string) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: zone });
+/** "2026-12-22" as a local day, so it doesn't slip to the day before. */
+export const feedDay = (raw: string) => (/^\d{4}-\d{2}-\d{2}$/.test(raw) ? monthDay(`${raw}T12:00:00`) : monthDay(raw));

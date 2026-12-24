@@ -1,0 +1,416 @@
+import { Compute, type Ask, type PlanAnswer } from './compute';
+import { distanceKm, RouteLocator, type DrivingRoute, type LatLon, type RoutePoint } from './engine/geo';
+import type { PlanWaypoint, TripPlan } from './engine/planner';
+import type { Charger, Station } from './engine/pricing';
+import { applyElevation, applyWeather, cellCenter, cellKey, clockSteps, joinLegs, legPoints, spread, type LegPoints } from './engine/road';
+import { KM_PER_MILE, type Caution, type CheaperPick, type TripOptions } from './engine/trip';
+import type { FeedSource } from './services/feed';
+import { RouteError, type HourlyWeather, type Leg, type Services, type TollRoad } from './services/net';
+import { vehicleOf, type Settings, type Trip, type TripPoint } from './store';
+
+export interface Road {
+  name: string;
+  coords: [number, number][];
+  route: DrivingRoute;
+  /** Where each of the driver's places sits along the road, start first. */
+  pointKm: number[];
+  km: number;
+  fastest: TripPlan;
+  cheapest?: TripPlan;
+  pick?: CheaperPick;
+  cautions: Caution[];
+  nearby: Charger[];
+  zones: [number, string][];
+  shifts: [number, number][];
+  /** Undefined until looked up, and when the lookup failed. */
+  tolls?: TollRoad[];
+  /** The same stretches as km along the road, joined up. */
+  tollKm?: [number, number][];
+}
+
+export interface Planned {
+  points: TripPoint[];
+  roads: Road[];
+  road: number;
+  leaveAt: number;
+  /** False until hills and weather are in. */
+  final: boolean;
+  notes: string[];
+  options: TripOptions;
+  feedDate?: string;
+}
+
+/** The stops shown for a road: the cheap ones when they are worth it, else the fast ones. */
+export const planOf = (r: Road, mode: Trip['mode']): TripPlan => (mode === 'cheapest' && r.cheapest) || r.fastest;
+
+/**
+ * Picks among the roads. Fastest goes by time, with extra stops counted against it. Cheapest goes by money, where each
+ * mile costs its share of wear too, among roads that stay inside the extra time you allow.
+ */
+export function bestRoad(roads: Road[], mode: Trip['mode'], s: Pick<Settings, 'stopsBias' | 'cheapestMaxExtra' | 'operatingCostPerMile'>): number {
+  // What could go wrong at a stop, as minutes: a dealer's gate, a single stall, a slow plug.
+  const risk = (p: TripPlan) => p.stops.reduce((a, x) => a + (x.pinned ? 0 : (x.charger.dealer ? 40 : 0) + (x.charger.stalls < 2 ? 12 : 0) + (x.charger.kw < 60 ? 10 : 0)), 0);
+  const time = (r: Road) => { const p = planOf(r, mode); return p.totalMinutes + p.stops.length * (1 - s.stopsBias) * 20 + risk(p); };
+  const quickest = Math.min(...roads.map((r) => r.fastest.totalMinutes));
+  const money = (r: Road) => { const p = planOf(r, mode); return p.totalCost + ((p.totalKm + p.detourKm) / KM_PER_MILE) * s.operatingCostPerMile + risk(p) * 0.25 + (s.cheapestMaxExtra && p.totalMinutes - quickest > s.cheapestMaxExtra + 1 ? 1e6 : 0); };
+  const score = mode === 'fastest' ? time : money;
+  return roads.reduce((b, r, i) => (score(r) < score(roads[b]) - 1e-6 ? i : b), 0);
+}
+
+export class NoWayError extends Error {
+  /** Set when the same trip works with an adapter the driver hasn't said they carry. */
+  adapter?: 'CCS1' | 'NACS';
+  constructor(message: string, public road?: { coords: [number, number][]; reachKm: number }) { super(message); }
+}
+
+interface CachedLeg { leg: Leg; pts: LegPoints; climbed: boolean }
+
+const legKey = (a: LatLon, b: LatLon, avoid: string) => `${a.lat.toFixed(4)},${a.lon.toFixed(4)}>${b.lat.toFixed(4)},${b.lon.toFixed(4)}|${avoid}`;
+const DAY = 86_400_000;
+
+/** Is it worth looking for a road through better chargers? Yes on long trips, and when a stop is slow or doubtful. */
+export const weak = (p: TripPlan) => p.stops.length > 2 || p.stops.some((x) => !x.pinned && (x.charger.kw < 100 || x.charger.dealer || x.chargeMinutes > 50 || x.charger.stalls < 2));
+
+/** Runs a trip through roads, stations, hills, weather and the planner. Keeps what it learned, so small changes are quick. */
+export class Session {
+  private legs = new Map<string, CachedLeg>();
+  private choices = new Map<string, CachedLeg[]>();
+  private cells = new Map<string, HourlyWeather>();
+  private cellDays = 0;
+  private cellsAt = 0;
+  private loaded = new Set<string>();
+  private loading = new Map<string, Promise<void>>();
+  private worker?: Worker;
+  private direct?: Compute;
+  private waiting = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>();
+  private nextId = 1;
+  /** Newest build time among the loaded station lists. */
+  feedDate?: string;
+  onStations?: () => void;
+
+  constructor(private services: Services, private feed: FeedSource, makeWorker?: () => Worker) {
+    try {
+      this.worker = makeWorker?.();
+      if (this.worker) {
+        this.worker.onmessage = (e) => { const w = this.waiting.get(e.data.id); this.waiting.delete(e.data.id); if (e.data.error) w?.no(new Error(e.data.error)); else w?.ok(e.data.value); };
+        // A browser that blocks workers still plans, just on the page itself.
+        this.worker.onerror = () => { this.worker = undefined; this.restart(); };
+      }
+    } catch { this.worker = undefined; }
+    if (!this.worker) this.direct = new Compute();
+  }
+
+  private kept: Ask[] = [];
+  private restart() {
+    this.direct = new Compute();
+    for (const a of this.kept) this.direct.answer(a);
+    for (const [, w] of this.waiting) w.no(new Error('worker'));
+    this.waiting.clear();
+  }
+
+  private async ask<T>(a: Ask): Promise<T> {
+    if (a.type === 'stations' && this.worker) this.kept.push(a);
+    if (!this.worker) return this.direct!.answer(a) as T;
+    const id = this.nextId++;
+    try { return await new Promise<T>((ok, no) => { this.waiting.set(id, { ok, no }); this.worker!.postMessage({ id, ask: a }); }); }
+    catch (e) { if ((e as Error).message === 'worker') return this.direct!.answer(a) as T; throw e; }
+  }
+
+  // Stations
+
+  async loadStates(states: string[]): Promise<string[]> {
+    const failed: string[] = [];
+    await Promise.all(states.filter((s) => !this.loaded.has(s)).map(async (s) => {
+      let p = this.loading.get(s);
+      if (!p) {
+        p = this.feed.load(s).then(async (r) => {
+          if (r.generatedAt && (!this.feedDate || r.generatedAt > this.feedDate)) this.feedDate = r.generatedAt;
+          await this.ask({ type: 'stations', state: s, list: r.stations });
+          this.loaded.add(s);
+          this.onStations?.();
+        }).finally(() => this.loading.delete(s));
+        this.loading.set(s, p);
+      }
+      await p.catch(() => failed.push(s));
+    }));
+    return failed;
+  }
+
+  allStations(member: boolean) { return this.ask<Station[]>({ type: 'all', teslaMember: member }); }
+
+  // Roads
+
+  private keep(key: string, leg: Leg): CachedLeg {
+    const c = { leg, pts: legPoints(leg), climbed: false };
+    this.legs.set(key, c);
+    if (this.legs.size > 80) this.legs.delete(this.legs.keys().next().value!);
+    return c;
+  }
+
+  /** One list of legs per road choice. Only the stretches that changed are asked for again. */
+  private async roads(points: LatLon[], s: Settings, quick: boolean, signal?: AbortSignal): Promise<CachedLeg[][]> {
+    const avoid = `${+s.avoid.tolls}${+s.avoid.highways}${+s.avoid.ferries}`;
+    const keys = points.slice(1).map((p, i) => legKey(points[i], p, avoid));
+    const known = points.length === 2 ? this.choices.get(keys[0]) : undefined;
+    if (known) return known.map((c) => [c]);
+    if (points.length === 2 && !quick) {
+      const got = await this.services.route(points, { avoid: s.avoid, alternatives: true, quick: false, signal });
+      const list = got.slice(0, 3).map((legs, i) => (i === 0 ? this.keep(keys[0], legs[0]) : { leg: legs[0], pts: legPoints(legs[0]), climbed: false }));
+      this.choices.set(keys[0], list);
+      if (this.choices.size > 20) this.choices.delete(this.choices.keys().next().value!);
+      return list.map((c) => [c]);
+    }
+    const out: (CachedLeg | undefined)[] = keys.map((k) => this.legs.get(k));
+    for (let i = 0; i < keys.length; i++) {
+      if (out[i]) continue;
+      let j = i;
+      while (j + 1 < keys.length && !out[j + 1]) j++;
+      const [legs] = await this.services.route(points.slice(i, j + 2), { avoid: s.avoid, alternatives: false, quick, signal });
+      legs.forEach((leg, k) => { out[i + k] = quick ? { leg, pts: legPoints(leg), climbed: false } : this.keep(keys[i + k], leg); });
+      i = j;
+    }
+    return [out as CachedLeg[]];
+  }
+
+  private async climb(roads: CachedLeg[][]): Promise<boolean> {
+    if (!this.services.elevation) return true;
+    const todo = [...new Set(roads.flat())].filter((c) => !c.climbed);
+    const results = await Promise.all(todo.map(async (c) => {
+      const idx = spread(c.pts.points, Math.min(Math.max(Math.round(c.pts.km / 3), 2), 700));
+      try {
+        const m = await this.services.elevation!(idx.map((i) => c.pts.points[i]));
+        if (!m) return false;
+        applyElevation(c.pts.points, idx, m);
+        c.climbed = true;
+        return true;
+      } catch { return false; }
+    }));
+    return results.every(Boolean);
+  }
+
+  private async forecast(points: RoutePoint[], untilMs: number): Promise<boolean> {
+    if (!this.services.weather) return true;
+    const days = Math.min(Math.max(Math.ceil((untilMs - Date.now()) / DAY) + 1, 2), 16);
+    if (days > this.cellDays || Date.now() - this.cellsAt > 2 * 3600_000) { this.cells.clear(); this.cellDays = days; this.cellsAt = Date.now(); }
+    const need = [...new Set(points.map(cellKey))].filter((k) => !this.cells.has(k));
+    if (!need.length) return true;
+    try {
+      const got = await this.services.weather(need.map(cellCenter), this.cellDays);
+      need.forEach((k, i) => { const w = got[i]; if (w) this.cells.set(k, w); });
+      return got.every(Boolean);
+    } catch { return false; }
+  }
+
+  private tollCache = new Map<string, TollRoad[]>();
+  /** Looks up toll roads on a finished road and marks them on it. Kept, since it costs a request or more. */
+  async tolls(road: Road, signal?: AbortSignal): Promise<TollRoad[] | undefined> {
+    const t = await this.findTolls(road, signal);
+    road.tolls = t;
+    road.tollKm = t && tollStretches(road, t);
+    return t;
+  }
+  private async findTolls(road: Road, signal?: AbortSignal): Promise<TollRoad[] | undefined> {
+    if (!this.services.tolls) return undefined;
+    const c = road.coords, key = `${c.length}|${c[0]}|${c[c.length >> 1]}|${c[c.length - 1]}|${Math.round(road.km)}`;
+    const known = this.tollCache.get(key);
+    if (known) return known;
+    try { const t = await this.services.tolls(c, signal); this.tollCache.set(key, t); return t; } catch { return undefined; }
+  }
+
+  // Planning
+
+  private options(trip: Trip, s: Settings, leaveAt: number): TripOptions {
+    const d = new Date(leaveAt);
+    return {
+      vehicle: vehicleOf(s), startSoC: trip.startSoC, targetArrivalSoC: trip.arriveSoC, minChargerArrivalSoC: s.minSoC, maxChargeSoC: s.maxSoC, stopsBias: s.stopsBias,
+      cheapestMaxExtraMinutes: s.cheapestMaxExtra, operatingCostPerMile: s.operatingCostPerMile, skipDealers: s.skipDealers, preferBiggerSites: s.preferBigger, networks: s.networks,
+      maxPricePerKWh: s.maxPrice, minKW: s.minKW, teslaMember: s.teslaMember, useWeather: s.weather, speedFactor: s.speedPct / 100, maxSpeedKmh: s.maxMph * KM_PER_MILE,
+      correction: s.usePct / 100, departureMinuteOfDay: d.getHours() * 60 + d.getMinutes(),
+    };
+  }
+
+  /** Builds and plans every road choice with what is known right now. */
+  private async solve(trip: Trip, points: TripPoint[], extra: Map<number, LatLon[]>, roads: CachedLeg[][], s: Settings, leaveAt: number, o: TripOptions): Promise<{ done: Road[]; reach: { coords: [number, number][]; reachKm: number }[] }> {
+    const done: Road[] = [], reach: { coords: [number, number][]; reachKm: number }[] = [];
+    // Hidden detour points sit between the driver's own, so find which leg end belongs to which place.
+    const ownLeg: number[] = [];
+    let n = -1;
+    points.forEach((_, i) => { if (i) { n += (extra.get(i - 1)?.length ?? 0) + 1; ownLeg.push(n); } });
+    for (const legs of roads) {
+      const { route, endsKm } = joinLegs(legs.map((c) => c.pts));
+      const pointKm = [0, ...ownLeg.map((k) => endsKm[k])];
+      const waypoints: PlanWaypoint[] = points.slice(1, -1).flatMap((p, i) => (p.dwell || p.chargeTo ? [{ km: pointKm[i + 1], dwellMinutes: p.dwell, chargeTo: p.chargeTo }] : []));
+      let shifts: [number, number][] = [], zones: [number, string][] = [];
+      if (s.weather && this.cells.size) {
+        const minutes = [0];
+        for (let i = 1; i < route.points.length; i++) minutes.push(minutes[i - 1] + ((route.points[i].km - route.points[i - 1].km) / Math.min(route.points[i].speedLimitKmh ?? 100, 130)) * 60);
+        let at = 0;
+        const pass = (km: number) => {
+          while (at < route.points.length - 1 && route.points[at].km < km) at++;
+          // Charging takes roughly 22 minutes for every 250 km once the first charge is used up.
+          const charging = Math.max(0, km - 200) / 250 * 22;
+          const dwell = waypoints.reduce((a, w) => a + (w.km < km ? w.dwellMinutes : 0), 0);
+          return leaveAt / 1000 + (minutes[at] + charging + dwell) * 60;
+        };
+        route.hasWeather = applyWeather(route.points, this.cells, pass);
+        ({ shifts, zones } = clockSteps(route.points, this.cells));
+      }
+      route.hasElevation = legs.every((l) => l.climbed);
+      const a = await this.ask<PlanAnswer>({ type: 'plan', req: { route, waypoints, pinned: trip.pinned, avoided: trip.avoided, options: o, clockShift: shifts } });
+      const coords = legs.flatMap((l, i) => (i ? l.leg.coords.slice(1) : l.leg.coords));
+      if (!a.ok) { reach.push({ coords, reachKm: a.reachKm }); continue; }
+      const longest = legs.reduce((x, y) => (y.leg.km > x.leg.km ? y : x));
+      done.push({ name: longest.leg.road, coords, route, pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
+    }
+    return { done, reach };
+  }
+
+  /**
+   * Plans the trip. `draft` gets a first answer before hills and weather arrive. `quick` is for while something is being
+   * dragged: one rough road and nothing new fetched but that road.
+   */
+  async plan(trip: Trip, s: Settings, o: { quick?: boolean; signal?: AbortSignal; draft?: (p: Planned) => void; status?: (t: string) => void } = {}): Promise<Planned> {
+    const points = trip.points.filter((p): p is TripPoint => !!p);
+    if (points.length < 2) throw new RouteError('Pick a start and a destination.');
+    for (let i = 1; i < points.length; i++) if (distanceKm(points[i - 1], points[i]) < 0.05) throw new RouteError(`${points[i].name} is in the trip twice in a row.`);
+    const leaveAt = trip.leaveAt && trip.leaveAt > Date.now() ? trip.leaveAt : Date.now();
+    const options = this.options(trip, s, leaveAt);
+    o.status?.('Finding the road');
+    const early = o.quick ? undefined : this.loadStates(this.feed.states(points));
+    let roads = await this.roads(points, s, !!o.quick, o.signal);
+    o.signal?.throwIfAborted();
+    const notes: string[] = [];
+    let extra = new Map<number, LatLon[]>();
+    const every = (list: CachedLeg[][]) => list.flatMap((legs) => legs.flatMap((l) => l.pts.points));
+    if (!o.quick) {
+      o.status?.('Getting chargers and prices');
+      const failed = [...(await early!), ...(await this.loadStates(this.feed.states(every(roads).filter((_, i) => i % 12 === 0))))];
+      if (failed.length) notes.push(`The charger list didn’t load for ${[...new Set(failed)].join(', ')}, so stops there are missing. Try again in a minute.`);
+      o.signal?.throwIfAborted();
+    }
+    const answer = (list: Road[], final: boolean): Planned => ({ points, roads: list, road: trip.road >= 0 && trip.road < list.length ? trip.road : bestRoad(list, trip.mode, s), leaveAt, final, notes: [...notes], options, feedDate: this.feedDate });
+
+    o.status?.('Working out the stops');
+    let first = await this.solve(trip, points, extra, roads, s, leaveAt, options);
+    o.signal?.throwIfAborted();
+    let used = options;
+    // Road services know nothing about chargers, so long trips also get a road picked for its chargers.
+    const placeKey = points.map((p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`).join('>') + JSON.stringify(s.avoid) + s.vehicleId + JSON.stringify(s.port);
+    let better = this.better.get(placeKey);
+    if (first.done.length && !better && !o.quick && weak(planOf(first.done[bestRoad(first.done, 'fastest', s)], 'fastest'))) {
+      o.status?.('Looking for a road with better chargers');
+      better = await this.viaChargers(points, roads[0], s, options, trip.avoided, true, o.signal).catch(() => undefined);
+      o.signal?.throwIfAborted();
+      if (better) { this.better.set(placeKey, better); if (this.better.size > 12) this.better.delete(this.better.keys().next().value!); }
+    }
+    const withBetter = async (list: Road[]) => {
+      if (!better || !list.length) return list;
+      const { done } = await this.solve(trip, points, better.extra, better.roads, s, leaveAt, options);
+      for (const r of done) r.name = 'Best chargers';
+      const quickest = Math.min(...list.map((r) => r.fastest.totalMinutes));
+      return [...list, ...done.filter((r) => r.fastest.totalMinutes < quickest * 1.2 && list.every((x) => Math.abs(x.km - r.km) > 4))].slice(0, 4);
+    };
+    first.done = await withBetter(first.done);
+    if (!first.done.length) {
+      if (o.quick) throw new NoWayError('Not enough chargers on this road', first.reach[0]);
+      const found = await this.findAnotherWay(trip, points, roads[0], s, leaveAt, options, notes, o);
+      if (!found) throw await this.explain(first.reach, points, trip, roads, s, leaveAt, options);
+      ({ first, roads, extra, used } = found);
+    }
+    if (o.quick) return answer(first.done, false);
+    o.draft?.(answer(first.done, false));
+
+    o.status?.('Adding hills and weather');
+    const longest = Math.max(...first.done.map((r) => r.fastest.totalMinutes));
+    const beyond = leaveAt > Date.now() + 15 * DAY;
+    const all = better ? [...roads, ...better.roads] : roads;
+    const [climbed, sky] = await Promise.all([this.climb(all), s.weather && !beyond ? this.forecast(every(all), leaveAt + longest * 60_000 * 1.3) : true]);
+    o.signal?.throwIfAborted();
+    if (!climbed) notes.push('Hills didn’t load, so this assumes flat road. Leave with a little more than it says.');
+    if (s.weather && beyond) notes.push('The forecast only reaches 16 days out, so this assumes mild, calm weather for now.');
+    else if (!sky) notes.push('Some of the forecast didn’t load, so parts of this assume mild, calm weather.');
+    const last = await this.solve(trip, points, extra, roads, s, leaveAt, used);
+    last.done = await withBetter(last.done);
+    o.signal?.throwIfAborted();
+    if (last.done.length) return answer(last.done, true);
+    // Hills or cold used up the margin the first answer had.
+    const found = await this.findAnotherWay(trip, points, roads[0], s, leaveAt, options, notes, o);
+    if (!found) throw await this.explain(last.reach, points, trip, roads, s, leaveAt, options);
+    return answer(found.first.done, true);
+  }
+
+  private better = new Map<string, { extra: Map<number, LatLon[]>; roads: CachedLeg[][] }>();
+  /** The road through the quickest chain of chargers, or undefined when that's the direct road anyway. */
+  private async viaChargers(points: TripPoint[], direct: CachedLeg[], s: Settings, options: TripOptions, avoided: number[], fast: boolean, signal?: AbortSignal) {
+    const box = points.flatMap((p, i) => (i ? [0, 0.25, 0.5, 0.75, 1].flatMap((t) => { const a = points[i - 1]; const m = { lat: a.lat + (p.lat - a.lat) * t, lon: a.lon + (p.lon - a.lon) * t }; return [m, { lat: m.lat + 2, lon: m.lon }, { lat: m.lat - 2, lon: m.lon }, { lat: m.lat, lon: m.lon + 2.4 }, { lat: m.lat, lon: m.lon - 2.4 }]; }) : []));
+    await this.loadStates(this.feed.states(box));
+    signal?.throwIfAborted();
+    const road = new RouteLocator(joinLegs(direct.map((c) => c.pts)).route.points, 2.5);
+    const extra = new Map<number, LatLon[]>();
+    for (let i = 0; i < points.length - 1; i++) {
+      const chain = await this.ask<Station[] | undefined>({ type: 'chain', from: points[i], to: points[i + 1], options: { ...options, startSoC: i ? Math.min(options.maxChargeSoC, 80) : options.startSoC, minKW: fast ? Math.max(options.minKW, 100) : options.minKW }, avoided });
+      const off = (chain ?? []).filter((c) => !road.locate(c.lat, c.lon));
+      if (off.length) extra.set(i, off.slice(0, 8).map((c) => ({ lat: c.lat, lon: c.lon })));
+    }
+    if (!extra.size) return undefined;
+    const through = points.flatMap((p, i) => [p as LatLon, ...(extra.get(i) ?? [])]);
+    const roads = await this.roads(through, s, false, signal);
+    await this.loadStates(this.feed.states(roads.flatMap((l) => l.flatMap((c) => c.pts.points.filter((_, i) => i % 12 === 0)))));
+    return { extra, roads };
+  }
+
+  /** The direct road can't be driven with these limits: look for a charger chain off it, then accept thinner margins. */
+  private async findAnotherWay(trip: Trip, points: TripPoint[], direct: CachedLeg[], s: Settings, leaveAt: number, options: TripOptions, notes: string[], o: { signal?: AbortSignal; status?: (t: string) => void }) {
+    o.status?.('Looking for a way with more chargers');
+    const thin = { ...options, minChargerArrivalSoC: Math.min(options.minChargerArrivalSoC, 5), targetArrivalSoC: Math.min(options.targetArrivalSoC, 5), maxChargeSoC: 100 };
+    const way = await this.viaChargers(points, direct, s, options, trip.avoided, false, o.signal);
+    if (way) {
+      const { extra, roads } = way;
+      for (const used of [options, thin]) {
+        const first = await this.solve(trip, points, extra, roads, s, leaveAt, used);
+        if (first.done.length) {
+          const added = Math.round((first.done[0].km - direct.reduce((a, c) => a + c.pts.km, 0)) / KM_PER_MILE);
+          notes.push(`The direct road has a gap your car can’t cross, so this goes ${added > 5 ? `${added} miles out of the way` : 'a slightly different way'} to reach chargers.`);
+          if (used === thin) notes.push(`It still cuts it close: the lowest point is ${Math.round(first.done[0].fastest.lowestSoC)}%.`);
+          return { first, roads, extra, used };
+        }
+      }
+    }
+    const none = new Map<number, LatLon[]>();
+    const first = await this.solve(trip, points, none, [direct], s, leaveAt, thin);
+    if (!first.done.length) return undefined;
+    notes.push(`This one cuts it close. The lowest point is ${Math.round(first.done[0].fastest.lowestSoC)}%, under your usual limit. Driving slower or starting fuller helps.`);
+    return { first, roads: [direct], extra: none, used: thin };
+  }
+
+  /** Says how far the car gets, and whether an adapter would open a way through. */
+  private async explain(reach: { coords: [number, number][]; reachKm: number }[], points: TripPoint[], trip: Trip, roads: CachedLeg[][], s: Settings, leaveAt: number, options: TripOptions): Promise<NoWayError> {
+    const far = reach.reduce((a, b) => (b.reachKm > a.reachKm ? b : a), reach[0]);
+    const miles = Math.round((far?.reachKm ?? 0) / KM_PER_MILE), v = options.vehicle;
+    const missing = (['CCS1', 'NACS'] as const).find((x) => v.port !== x && !v.adapters.includes(x));
+    if (missing) {
+      const { done } = await this.solve(trip, points, new Map(), roads, s, leaveAt, { ...options, vehicle: { ...v, adapters: [...v.adapters, missing] } });
+      if (done.length) {
+        const n = missing === 'CCS1' ? 'CCS' : missing, own = v.port === 'CCS1' ? 'CCS' : v.port;
+        const e = new NoWayError(`The chargers your car can use with its ${own} port alone are too far apart on this road. With a ${n} adapter there’s a way.`, far);
+        e.adapter = missing;
+        return e;
+      }
+    }
+    return new NoWayError(`Your car can get about ${miles} miles from ${points[0].name}, and then there’s no charger it can reach. Try starting with more battery or adding a stop to steer around the gap.`, far);
+  }
+}
+
+/** Finds where toll pieces sit along a road and joins the ones that touch. */
+export function tollStretches(road: Pick<Road, 'route'>, tolls: TollRoad[]): [number, number][] {
+  const at = new RouteLocator(road.route.points, 1);
+  const all: [number, number][] = [];
+  for (const t of tolls) for (const c of t.pieces) {
+    const a = at.locate(c[0][1], c[0][0]), b = at.locate(c[c.length - 1][1], c[c.length - 1][0]);
+    if (a && b && b.routeKm > a.routeKm) all.push([a.routeKm, b.routeKm]);
+  }
+  all.sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const s of all) { const e = out.at(-1); if (e && s[0] <= e[1] + 1.5) e[1] = Math.max(e[1], s[1]); else out.push([...s]); }
+  return out;
+}

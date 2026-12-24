@@ -1,0 +1,62 @@
+import type { StyleSpecification } from 'maplibre-gl';
+
+/** The map's own colors, drawn over OpenFreeMap's free tiles. Quiet on purpose, so the route is the loudest thing on it. */
+export interface MapInk { land: string; water: string; park: string; town: string; road: string; major: string; edge: string; border: string; text: string; halo: string }
+export const LIGHT: MapInk = { land: '#E9EDE4', water: '#BFD8DC', park: '#D5E2CB', town: '#E1E3D8', road: '#FFFFFF', major: '#FBE3AE', edge: '#C9CDBF', border: '#A9B0A2', text: '#2B332C', halo: '#F3F5EF' };
+export const DARK: MapInk = { land: '#121815', water: '#17303A', park: '#17241B', town: '#1A211D', road: '#2A332D', major: '#5A4C2A', edge: '#0E1310', border: '#45504A', text: '#C5CDC6', halo: '#0E1310' };
+
+const grow = (...stops: [number, number][]) => ['interpolate', ['exponential', 1.4], ['zoom'], ...stops.flat()] as any;
+const name = ['coalesce', ['get', 'name_en'], ['get', 'name:latin'], ['get', 'name']] as any;
+const is = (k: string, ...v: string[]) => ['in', ['get', k], ['literal', v]] as any;
+
+export function liveStyle(dark: boolean): StyleSpecification {
+  const c = dark ? DARK : LIGHT;
+  const line = (id: string, filter: any, color: string, width: any, minzoom = 0, extra: any = {}) =>
+    ({ id, type: 'line', source: 'map', 'source-layer': 'transportation', filter, minzoom, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': width, ...extra } });
+  const place = (id: string, filter: any, size: any, minzoom: number, font = 'Noto Sans Regular', extra: any = {}) =>
+    ({ id, type: 'symbol', source: 'map', 'source-layer': 'place', filter, minzoom, layout: { 'text-field': name, 'text-font': [font], 'text-size': size, 'text-max-width': 8, ...extra }, paint: { 'text-color': c.text, 'text-halo-color': c.halo, 'text-halo-width': 1.5 } });
+  return {
+    version: 8, glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+    sources: { map: { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank">© OpenMapTiles</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap</a>' } },
+    layers: [
+      { id: 'land', type: 'background', paint: { 'background-color': c.land } },
+      { id: 'park', type: 'fill', source: 'map', 'source-layer': 'park', paint: { 'fill-color': c.park, 'fill-opacity': 0.8 } },
+      { id: 'wood', type: 'fill', source: 'map', 'source-layer': 'landcover', filter: is('class', 'wood', 'grass'), paint: { 'fill-color': c.park, 'fill-opacity': 0.5 } },
+      { id: 'town', type: 'fill', source: 'map', 'source-layer': 'landuse', filter: is('class', 'residential', 'commercial', 'industrial', 'retail'), paint: { 'fill-color': c.town, 'fill-opacity': 0.8 } },
+      { id: 'water', type: 'fill', source: 'map', 'source-layer': 'water', paint: { 'fill-color': c.water } },
+      { id: 'river', type: 'line', source: 'map', 'source-layer': 'waterway', minzoom: 7, paint: { 'line-color': c.water, 'line-width': grow([7, 0.6], [14, 3]) } },
+      line('small', is('class', 'minor', 'service', 'tertiary', 'secondary'), c.road, grow([9, 0.5], [13, 2.5], [18, 14]), 9),
+      line('main-edge', is('class', 'primary', 'trunk', 'motorway'), c.edge, grow([5, 1.2], [9, 3], [13, 7], [18, 26]), 5),
+      line('main', is('class', 'primary', 'trunk'), c.road, grow([5, 0.6], [9, 1.8], [13, 5], [18, 22]), 5),
+      line('freeway', is('class', 'motorway'), c.major, grow([4, 0.8], [9, 2.4], [13, 6], [18, 24]), 4),
+      { id: 'state-line', type: 'line', source: 'map', 'source-layer': 'boundary', filter: ['all', ['==', ['get', 'admin_level'], 4], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': c.border, 'line-width': grow([3, 0.6], [9, 1.6]), 'line-dasharray': [3, 2] } },
+      { id: 'country-line', type: 'line', source: 'map', 'source-layer': 'boundary', filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': c.border, 'line-width': grow([3, 1.2], [9, 2.6]) } },
+      { id: 'road-number', type: 'symbol', source: 'map', 'source-layer': 'transportation_name', minzoom: 6.5, filter: ['all', ['has', 'ref'], ['<=', ['get', 'ref_length'], 6], is('class', 'motorway', 'trunk', 'primary')],
+        layout: { 'symbol-placement': 'line', 'symbol-spacing': 380, 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5, 'text-rotation-alignment': 'viewport' }, paint: { 'text-color': c.text, 'text-halo-color': c.road, 'text-halo-width': 2.5 } },
+      { id: 'street-name', type: 'symbol', source: 'map', 'source-layer': 'transportation_name', minzoom: 13, filter: is('class', 'minor', 'tertiary', 'secondary', 'primary'),
+        layout: { 'symbol-placement': 'line', 'text-field': name, 'text-font': ['Noto Sans Regular'], 'text-size': 11.5 }, paint: { 'text-color': c.text, 'text-halo-color': c.halo, 'text-halo-width': 1.5 } },
+      place('village', is('class', 'village', 'suburb'), 11.5, 10.5),
+      place('small-town', is('class', 'town'), grow([7, 11], [12, 15]), 7.5),
+      place('state', is('class', 'state'), grow([3, 10], [7, 15]), 3.5, 'Noto Sans Italic', { 'text-letter-spacing': 0.12 }),
+      place('city', is('class', 'city'), grow([4, 12], [10, 20]), 3.5, 'Noto Sans Bold', { 'symbol-sort-key': ['get', 'rank'] }),
+    ] as any,
+  };
+}
+
+/** Land, lakes and highways from the preview's own files. It has no lettering, so city names are drawn by the page. */
+export function offlineStyle(dark: boolean, land: { states: number[][][][]; lakes: number[][][][] }, roads: GeoJSON.FeatureCollection): StyleSpecification {
+  const c = dark ? DARK : LIGHT;
+  const poly = (list: number[][][][]): any => ({ type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: list } } });
+  return {
+    version: 8, sources: { states: poly(land.states), lakes: poly(land.lakes), roads: { type: 'geojson', data: roads, attribution: 'Natural Earth' } },
+    layers: [
+      { id: 'sea', type: 'background', paint: { 'background-color': c.water } },
+      { id: 'land', type: 'fill', source: 'states', paint: { 'fill-color': c.land } },
+      { id: 'lakes', type: 'fill', source: 'lakes', paint: { 'fill-color': c.water } },
+      { id: 'main', type: 'line', source: 'roads', filter: ['<', ['get', 'k'], 110], minzoom: 5.5, paint: { 'line-color': c.road, 'line-width': grow([5, 0.5], [9, 2]) } },
+      { id: 'freeway-edge', type: 'line', source: 'roads', filter: ['>=', ['get', 'k'], 110], paint: { 'line-color': c.edge, 'line-width': grow([4, 1.4], [9, 4.5]) } },
+      { id: 'freeway', type: 'line', source: 'roads', filter: ['>=', ['get', 'k'], 110], paint: { 'line-color': c.major, 'line-width': grow([4, 0.8], [9, 3]) } },
+      { id: 'state-line', type: 'line', source: 'states', paint: { 'line-color': c.border, 'line-width': 0.9, 'line-dasharray': [3, 2] } },
+    ] as any,
+  };
+}

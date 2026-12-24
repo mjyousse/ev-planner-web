@@ -1,0 +1,489 @@
+import { distanceKm, type LatLon } from './engine/geo';
+import type { TripPlan } from './engine/planner';
+import type { Plug } from './engine/plugs';
+import { comparePrice, rateText, teslaSiteOpen, type Station } from './engine/pricing';
+import { carCanUse, KM_PER_MILE, planCautions } from './engine/trip';
+import { isTeslaCar } from './engine/vehicles';
+import { clock, distance, dollars, duration, esc, monthDay, pct, weekday } from './format';
+import { navStops } from './links';
+import type { FeedSource } from './services/feed';
+import type { Place, Services } from './services/net';
+import { bestRoad, NoWayError, planOf, Session, type Planned } from './session';
+import { addRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
+import { timeline, zoneAt, type Block } from './timeline';
+import { editSettings, pickLeave, sendTrip } from './ui/dialogs';
+import { listHTML } from './ui/list';
+import { icon } from './ui/look';
+import { MapView } from './ui/map';
+import { searchBox } from './ui/search';
+import { sortable } from './ui/sort';
+import { TripBar } from './ui/tripbar';
+import type { StyleSpecification } from 'maplibre-gl';
+
+export interface Env {
+  services: Services;
+  feed: FeedSource;
+  makeWorker?: () => Worker;
+  mapStyle: (dark: boolean) => StyleSpecification;
+  cities?: { name: string; lat: number; lon: number; rank: number }[];
+  /** Set for the private preview. Shown at the top of the panel. */
+  preview?: string;
+  /** False where the page has no address that others can open. */
+  shareable: boolean;
+}
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const OLD_FEED_MS = 36 * 3600_000;
+
+export class App {
+  trip: Trip;
+  settings: Settings;
+  readonly session: Session;
+  planned?: Planned;
+  /** What it would be while something is still being dragged. */
+  private peek?: Planned;
+  private map: MapView;
+  private bar: TripBar;
+  private busy = '';
+  private problem = '';
+  private stale = false;
+  private adapter?: Plug;
+  private undoList: string[] = [];
+  private redoList: string[] = [];
+  private openStops = new Set<number>();
+  private editing?: string;
+  private nearby = new Map<number, string[] | 'asking' | 'failed'>();
+  private ctl?: AbortController;
+  private tolled?: { minutes: number; km: number; cost: number } | 'none';
+  private fitNext = true;
+  private stations: Station[] = [];
+  private shown: TripPoint[] = [];
+
+  constructor(private env: Env) {
+    this.settings = loadSettings();
+    const linked = env.shareable ? decodeTrip(location.hash.match(/^#t=([\w-]+)$/)?.[1] ?? '') : undefined;
+    this.trip = linked?.trip ?? loadTrip() ?? newTrip();
+    if (linked) { if (linked.vehicleId) this.settings = { ...this.settings, vehicleId: linked.vehicleId }; history.replaceState(null, '', location.pathname + location.search); }
+    if (this.trip.leaveAt && this.trip.leaveAt < Date.now()) this.trip.leaveAt = null;
+    this.session = new Session(env.services, env.feed, env.makeWorker);
+    this.session.onStations = () => { clearTimeout(this.dotTimer); this.dotTimer = window.setTimeout(() => void this.dots(), 250); };
+    this.bar = new TripBar($('bar'), {
+      hover: (km) => this.map?.point(km == null ? undefined : this.placeAt(km)),
+      open: (i) => this.showStop((this.peek ?? this.planned) && this.now()?.plan.stops[i]?.charger.id),
+      charge: (i, soc, done) => this.setCharge(i, soc, done),
+    });
+    this.map = new MapView($('map'), env.mapStyle, {
+      bend: (leg, at, done) => this.bend(leg, at, done),
+      movePoint: (i, at, done) => this.movePoint(i, at, done),
+      swapCharger: (from, to) => this.swap(from, to),
+      openCharger: (s) => this.chargerPop(s),
+      openStop: (id) => this.showStop(id),
+      tapMap: (at, xy) => void this.spotPop(at, xy),
+      hoverRoad: (km) => this.bar.atKm(km),
+      look: (pts) => void this.session.loadStates(this.env.feed.states(pts)),
+    }, env.cities);
+    this.wire();
+    this.paint();
+    void this.replan();
+  }
+  private dotTimer = 0;
+
+  // What's on screen
+
+  private now(): { p: Planned; plan: TripPlan; blocks: Block[] } | undefined {
+    const p = this.peek ?? this.planned;
+    if (!p) return undefined;
+    const road = p.roads[p.road], plan = planOf(road, this.trip.mode);
+    return { p, plan, blocks: timeline(road, plan, p.points, p.options) };
+  }
+  private placeAt(km: number): LatLon | undefined {
+    const n = this.now();
+    if (!n) return undefined;
+    const pts = n.p.roads[n.p.road].route.points;
+    let i = 0; while (i < pts.length - 1 && pts[i].km < km) i++;
+    return pts[i];
+  }
+
+  private async dots() {
+    this.stations = await this.session.allStations(this.settings.teslaMember);
+    const s = this.settings, v = vehicleOf(s);
+    const nets = s.networks.map((n) => n.toLowerCase());
+    this.map.setStations(this.stations, new Set(this.stations.filter((x) => carCanUse(x, v) && !this.trip.avoided.includes(x.id) && (!nets.length || nets.some((n) => x.network.toLowerCase().includes(n)))
+      && (!s.minKW || x.kw >= s.minKW) && (!s.maxPrice || comparePrice(x) <= s.maxPrice) && !(s.skipDealers && x.dealer)).map((x) => x.id)));
+  }
+
+  private paint(what: 'all' | 'peek' = 'all') {
+    const n = this.now();
+    this.sign(n);
+    this.bar.show(n && { road: n.p.roads[n.p.road], plan: n.plan, points: n.p.points, blocks: n.blocks, leaveAt: n.p.leaveAt, options: n.p.options });
+    if (n) { this.shown = n.p.points; this.map.show(n.p.points, n.p.roads, n.p.road, n.plan); }
+    else { this.shown = this.trip.points.filter((p): p is TripPoint => !!p); this.map.clear(this.trip.points); }
+    if (what === 'peek') return;
+    this.ways(n);
+    this.notes(n);
+    this.list();
+    const set = (id: string, off: boolean) => { $<HTMLButtonElement>(id).disabled = off; };
+    set('undo', !this.undoList.length); set('redo', !this.redoList.length); set('send', !this.planned || this.stale);
+    const pts = this.trip.points.filter((p): p is TripPoint => !!p);
+    $('shorter').hidden = !(pts.length === this.trip.points.length && shorterOrder(pts, distanceKm));
+    $('back').hidden = pts.length < 2;
+    $('car').innerHTML = `${icon('car')}<span>${esc(vehicleOf(this.settings).name)}</span>`;
+  }
+
+  private sign(n = this.now()) {
+    const pts = this.trip.points.filter((p): p is TripPoint => !!p), to = this.trip.points.at(-1), from = this.trip.points[0];
+    const leave = this.trip.leaveAt ? `${new Date(this.trip.leaveAt).toDateString() === new Date().toDateString() ? '' : `${Math.abs(this.trip.leaveAt - Date.now()) < 6 * 86_400_000 ? weekday(this.trip.leaveAt) : monthDay(this.trip.leaveAt)} `}${clock(this.trip.leaveAt)}` : 'Now';
+    let body = `<h1>${esc(to?.name ?? 'Where to?')}</h1><p class="from">${from ? `from ${esc(from.name)}` : to ? 'Now pick where you start' : 'Pick two places and it finds the chargers'}</p>`;
+    if (n) {
+      const road = n.p.roads[n.p.road], end = n.blocks.at(-1)!, ms = n.p.leaveAt + end.to * 60_000, zone = zoneAt(road.zones, end.km1);
+      const next = new Date(ms).toDateString() !== new Date(n.p.leaveAt).toDateString();
+      const base = this.peek && this.planned ? planOf(this.planned.roads[this.planned.road], this.trip.mode) : undefined;
+      const dm = base ? Math.round(n.plan.totalMinutes - base.totalMinutes) : 0, dc = base ? n.plan.totalCost - base.totalCost : 0;
+      const change = base ? `<p class="delta" role="status">${Math.abs(dm) < 1 && Math.abs(dc) < 0.05 ? 'About the same' : `${dm < 0 ? '−' : '+'}${duration(Math.abs(dm))}, ${dc < 0 ? '−' : '+'}${dollars(Math.abs(dc))}`}</p>` : '';
+      body += `<dl><div><dt>Arrive</dt><dd>${next ? `<small>${weekday(ms, zone)}</small> ` : ''}${clock(ms, zone)}</dd></div><div><dt>Charging</dt><dd>${n.plan.stops.length ? dollars(n.plan.totalCost) : 'None'}</dd></div><div><dt>Battery left</dt><dd>${pct(n.plan.arrivalSoC)}</dd></div></dl>
+        <p class="sum">${duration(n.plan.totalMinutes)}, ${distance(road.km, this.settings.miles)}, ${n.plan.stops.length === 0 ? 'no charging' : n.plan.stops.length === 1 ? '1 charge' : `${n.plan.stops.length} charges`}</p>${change}`;
+    }
+    if (this.busy && !this.peek) body += `<p class="busy" role="status">${esc(this.busy)}</p>`;
+    $('sign').innerHTML = `<button type="button" class="exit" data-act="leave" aria-label="Leave ${leave}. Change the time."><small>LEAVE</small><b>${leave}</b></button><div class="face${pts.length < 2 ? ' blank' : ''}">${body}</div>`;
+  }
+
+  private ways(n: ReturnType<App['now']>) {
+    const box = $('ways'), s = this.settings;
+    if (!n) { box.innerHTML = this.avoidRow(); return; }
+    const p = n.p, road = p.roads[p.road], fast = road.fastest, cheap = road.cheapest ?? road.fastest;
+    const tab = (mode: Trip['mode'], name: string, x: TripPlan) => `<button type="button" data-act="mode" data-mode="${mode}" aria-pressed="${this.trip.mode === mode}"><b>${name}</b><span>${dollars(x.totalCost)}, ${duration(x.totalMinutes)}</span></button>`;
+    let word = '';
+    if (road.cheapest && road.pick) { const m = Math.round(road.pick.extraMinutes); word = `Cheapest saves ${dollars(road.pick.netSavings)}${m > 2 ? ` for ${duration(m)} more` : ''}${road.pick.extraKm > 1.6 ? `, after paying for the extra ${distance(road.pick.extraKm, s.miles)}` : ''}.`; }
+    else if (fast.stops.length) word = 'The fastest stops are already about the cheapest.';
+    const roads = p.roads.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${p.roads.map((r, i) => { const x = planOf(r, this.trip.mode); return `<button type="button" data-act="road" data-i="${i}" aria-pressed="${i === p.road}"><b>${esc(shortRoad(r.name) || (i ? `Road ${i + 1}` : 'Direct'))}</b><span>${duration(x.totalMinutes)}, ${dollars(x.totalCost)}</span></button>`; }).join('')}</div>` : '';
+    box.innerHTML = `${fast.stops.length ? `<div class="modes" role="group" aria-label="What matters more">${tab('cheapest', 'Cheapest', cheap)}${tab('fastest', 'Fastest', fast)}</div><p class="hint plain">${word}</p>` : ''}${roads}${this.avoidRow(road)}`;
+  }
+
+  private avoidRow(road?: Planned['roads'][number]) {
+    const a = this.settings.avoid, km = road?.tolls?.reduce((x, t) => x + t.km, 0) ?? 0;
+    const chip = (k: keyof typeof a, name: string) => `<button type="button" class="${k}" data-act="avoid" data-k="${k}" aria-pressed="${a[k]}">${a[k] ? 'No ' : ''}${a[k] ? name.toLowerCase() : name}</button>`;
+    let word = '';
+    if (road && this.planned?.final && !this.peek) {
+      if (km > 0.3) {
+        const names = road.tolls!.slice(0, 3).map((t) => esc(t.name)).join(', '), t = this.tolled;
+        word = `<p class="hint toll"><i></i><span>${distance(km, this.settings.miles)} of toll road: ${names}. The toll isn’t in the total. ${t && t !== 'none' ? `Avoiding it ${t.minutes > 1 ? `adds ${duration(t.minutes)}` : 'takes about as long'}${Math.abs(t.cost) > 0.5 ? ` and ${t.cost > 0 ? 'costs' : 'saves'} ${dollars(Math.abs(t.cost))} in charging` : ''}.` : t === 'none' ? 'There’s no way around it.' : ''}</span></p>`;
+      } else if (road.tolls) word = '<p class="hint plain">No toll roads on this one.</p>';
+      else word = '<p class="hint plain">Couldn’t check this road for tolls.</p>';
+    }
+    return `<div class="avoid"><span>Avoid</span>${chip('tolls', 'Tolls')}${chip('highways', 'Highways')}${chip('ferries', 'Ferries')}</div>${word}`;
+  }
+
+  private notes(n: ReturnType<App['now']>) {
+    const out: string[] = [];
+    const warn = (t: string, act = '') => out.push(`<li>${icon('warn')}<span>${esc(t)}${act}</span></li>`);
+    if (this.problem) warn(this.problem, this.adapter ? ` <button type="button" class="link" data-act="adapter">I have a ${this.adapter === 'CCS1' ? 'CCS' : this.adapter} adapter</button>` : ' <button type="button" class="link" data-act="again">Try again</button>');
+    if (n && !this.problem) {
+      for (const t of n.p.notes) warn(t);
+      for (const c of [...n.p.roads[n.p.road].cautions, ...planCautions(n.plan, n.p.options)]) warn(c.text);
+      const fed = n.p.feedDate ? new Date(n.p.feedDate).getTime() : 0;
+      if (fed && Date.now() - fed > OLD_FEED_MS && !this.env.preview) warn(`These prices are from ${monthDay(fed)}. The nightly update hasn’t come through since, so check the price before you plug in.`);
+    }
+    if (this.trip.avoided.length) out.push(`<li class="plain"><span>Skipping ${this.trip.avoided.length === 1 ? '1 charger' : `${this.trip.avoided.length} chargers`}. <button type="button" class="link" data-act="unskip">Allow ${this.trip.avoided.length === 1 ? 'it' : 'them'} again</button></span></li>`);
+    $('notes').innerHTML = out.join('');
+  }
+
+  private listDirty = false;
+  private list(force = false) {
+    const box = $('list');
+    if (box.classList.contains('sorting')) return;
+    if (!force && box.contains(document.activeElement) && document.activeElement!.matches('.search input')) { this.listDirty = true; return; }
+    this.listDirty = false;
+    const n = this.planned && !this.stale ? { plan: planOf(this.planned.roads[this.planned.road], this.trip.mode) } : undefined;
+    const blocks = n ? timeline(this.planned!.roads[this.planned!.road], n.plan, this.planned!.points, this.planned!.options) : [];
+    const active = document.activeElement as HTMLElement | null, was = active && box.contains(active) ? { act: active.dataset.act, i: active.dataset.i, id: active.dataset.id, stop: active.dataset.stop } : undefined;
+    box.innerHTML = listHTML({ trip: this.trip, settings: this.settings, planned: n ? this.planned : undefined, plan: n?.plan, blocks, open: this.openStops, editing: this.editing, nearby: this.nearby });
+    box.querySelectorAll<HTMLElement>('[data-search]').forEach((slot) => {
+      const i = +slot.dataset.search!, p = this.trip.points[i], first = i === 0, last = i === this.trip.points.length - 1;
+      slot.replaceWith(searchBox({
+        services: this.env.services, value: p?.name, here: first, label: first ? 'Start' : last ? 'Destination' : 'Stop on the way', placeholder: first ? 'Start from' : last ? 'Where to?' : 'Stop on the way',
+        near: () => this.trip.points.find(Boolean) ?? undefined,
+        pick: (place) => { this.editing = undefined; addRecent(place); this.fitNext = true; this.change((t) => { t.points[i] = point(place, p ? { dwell: p.dwell, chargeTo: p.chargeTo } : {}); }, true); this.nextEmpty(); },
+        cancel: p ? () => { if (this.editing === p.key) { this.editing = undefined; this.list(true); } } : undefined,
+      }));
+    });
+    if (this.editing) box.querySelector<HTMLInputElement>('.search input')?.focus();
+    else if (was?.act) box.querySelector<HTMLElement>(`[data-act="${was.act}"]${was.i ? `[data-i="${was.i}"]` : ''}${was.id ? `[data-id="${was.id}"]` : ''}${was.stop ? `[data-stop="${was.stop}"]` : ''}`)?.focus({ preventScroll: true });
+  }
+  private nextEmpty() { const i = this.trip.points.indexOf(null); if (i >= 0) $('list').querySelector<HTMLInputElement>('.search input')?.focus(); }
+
+  // Changing the trip
+
+  change(f: (t: Trip) => void, force = false) {
+    this.undoList.push(JSON.stringify(this.trip)); if (this.undoList.length > 60) this.undoList.shift();
+    this.redoList = [];
+    this.trip = JSON.parse(JSON.stringify(this.trip));
+    f(this.trip);
+    this.settle(force);
+  }
+  private step(from: string[], to: string[]) { const t = from.pop(); if (!t) return; to.push(JSON.stringify(this.trip)); this.trip = JSON.parse(t); this.fitNext = true; this.settle(true); }
+  private settle(force = false) {
+    this.peek = undefined; this.want = undefined;
+    saveTrip(this.trip);
+    this.closePop();
+    void this.replan();
+    if (force) this.list(true);
+  }
+
+  async replan() {
+    this.ctl?.abort();
+    const ctl = this.ctl = new AbortController(), fresh = () => this.ctl === ctl && !ctl.signal.aborted;
+    this.problem = ''; this.adapter = undefined; this.tolled = undefined;
+    if (this.trip.points.filter(Boolean).length < 2) { this.planned = undefined; this.stale = false; this.busy = ''; this.paint(); return; }
+    this.stale = true; this.busy = 'Finding the road';
+    this.paint();
+    const take = (p: Planned) => {
+      this.planned = p; this.stale = false; this.problem = '';
+      if (!this.peek) this.paint();
+      // After painting, since the trip bar takes some of the map's height the first time.
+      if (this.fitNext) { this.fitNext = false; this.map.fit(p.roads.flatMap((r) => [r.coords[0], ...r.coords.filter((_, i) => i % 40 === 0), r.coords.at(-1)!])); }
+    };
+    try {
+      const p = await this.session.plan(this.trip, this.settings, { signal: ctl.signal, draft: (d) => { if (fresh()) take(d); }, status: (t) => { if (fresh()) { this.busy = t; if (!this.peek) this.sign(); } } });
+      if (!fresh()) return;
+      this.busy = ''; take(p);
+      await this.tolls(p, ctl.signal);
+    } catch (e) {
+      if (!fresh()) return;
+      this.busy = ''; this.planned = undefined; this.stale = false;
+      this.problem = e instanceof Error && e.message && e.name !== 'TypeError' ? e.message : 'The road service didn’t answer. Check your connection.';
+      if (!(e instanceof NoWayError) && !(e as Error).name?.startsWith('Route')) console.error(e);
+      if (e instanceof NoWayError) this.adapter = e.adapter;
+      this.paint();
+      if (e instanceof NoWayError && e.road) this.map.gap(e.road.coords, e.road.reachKm);
+    }
+  }
+
+  /** Tolls come after the plan, since they never change it: which stretches, and what going around would take. */
+  private async tolls(p: Planned, signal: AbortSignal) {
+    if (!this.env.services.tolls) return;
+    const road = p.roads[p.road];
+    if (!road.tolls) { await this.session.tolls(road, signal); if (signal.aborted || this.planned !== p) return; if (!this.peek) this.paint(); }
+    if (!road.tolls?.length || this.settings.avoid.tolls || road.tolls.reduce((a, t) => a + t.km, 0) < 0.3) return;
+    try {
+      const other = await this.session.plan({ ...this.trip, road: -1 }, { ...this.settings, avoid: { ...this.settings.avoid, tolls: true } }, { signal });
+      if (signal.aborted || this.planned !== p) return;
+      const a = planOf(road, this.trip.mode), r = other.roads[other.road], b = planOf(r, this.trip.mode);
+      const left = await this.session.tolls(r, signal);
+      this.tolled = left?.length && left.reduce((x, t) => x + t.km, 0) > 1 ? 'none' : { minutes: b.totalMinutes - a.totalMinutes, km: r.km - road.km, cost: b.totalCost - a.totalCost };
+      if (!this.peek && !signal.aborted && this.planned === p) this.ways(this.now());
+    } catch { /* the toll line still names the roads */ }
+  }
+
+  // While something is held
+
+  private want?: Trip;
+  private peeking = false;
+  /** Plans what the trip would be at this moment of a drag. Skips to the newest when the answers fall behind. */
+  private async tryOut(t: Trip) {
+    this.want = t;
+    if (this.peeking) return;
+    this.peeking = true;
+    try {
+      while (this.want) {
+        const next: Trip = this.want; this.want = undefined;
+        try { const p = await this.session.plan(next, this.settings, { quick: true }); if (this.dragging) { this.peek = p; this.paint('peek'); } } catch { /* no way through here, so keep the last one */ }
+      }
+    } finally { this.peeking = false; }
+  }
+  private dragging = false;
+  private hold() { this.dragging = true; this.closePop(); }
+  private letGo() { this.dragging = false; this.want = undefined; this.peek = undefined; this.map.sketch([]); }
+
+  private slotOf(p: TripPoint) { return this.trip.points.findIndex((x) => x?.key === p.key); }
+
+  private bend(leg: number, at: LatLon, done: boolean) {
+    const a = this.shown[leg], b = this.shown[leg + 1];
+    if (!a || !b) return;
+    const via = (name: string, detail = '') => point({ name, detail, ...at }, { via: true });
+    if (!done) { this.hold(); this.map.sketch([a, at, b]); const i = this.slotOf(b); void this.tryOut({ ...this.trip, road: -1, points: [...this.trip.points.slice(0, i), via('Here'), ...this.trip.points.slice(i)] }); return; }
+    this.letGo();
+    const p = via('the point you dragged');
+    this.change((t) => { t.points.splice(this.slotOf(b), 0, p); t.road = -1; });
+    void this.nameLater(p.key, at);
+  }
+
+  private movePoint(i: number, at: LatLon, done: boolean) {
+    const p = this.shown[i];
+    if (!p) return;
+    const k = this.slotOf(p);
+    if (!done) { this.hold(); this.map.sketch([this.shown[i - 1], at, this.shown[i + 1]].filter(Boolean) as LatLon[]); void this.tryOut({ ...this.trip, road: -1, points: this.trip.points.map((x, j) => (j === k ? { ...p, ...at } : x)) }); return; }
+    this.letGo();
+    this.change((t) => { t.points[k] = { ...p, name: p.via ? 'the point you dragged' : 'Dropped pin', detail: '', ...at }; t.road = -1; });
+    void this.nameLater(p.key, at);
+  }
+
+  /** Puts a street or town name on a dropped pin once it's known, without counting as a change. */
+  private async nameLater(key: string, at: LatLon) {
+    const n = await this.env.services.nameOf(at).catch(() => undefined);
+    const p = this.trip.points.find((x) => x?.key === key), q = this.planned?.points.find((x) => x.key === key);
+    if (!n || !p) return;
+    p.name = n.name; p.detail = n.detail;
+    if (q) { q.name = n.name; q.detail = n.detail; }
+    saveTrip(this.trip);
+    this.sign(); this.list();
+  }
+
+  private setCharge(i: number, soc: number, done: boolean) {
+    const id = this.planned && planOf(this.planned.roads[this.planned.road], this.trip.mode).stops[i]?.charger.id;
+    if (id == null) return;
+    const pinned = [...this.trip.pinned.filter((p) => p.id !== id), { id, departSoC: soc }];
+    if (!done) { this.hold(); void this.tryOut({ ...this.trip, pinned }); return; }
+    this.letGo();
+    this.change((t) => { t.pinned = pinned; });
+  }
+
+  private onRoad(s: Station) { return !!this.planned?.roads[this.planned.road].nearby.some((c) => c.id === s.id); }
+  /** Makes a charger part of the trip. One that's far from the road gets the road bent to it. */
+  private use(t: Trip, s: Station) {
+    t.pinned = [...t.pinned.filter((p) => p.id !== s.id), { id: s.id }];
+    t.avoided = t.avoided.filter((x) => x !== s.id);
+    if (this.onRoad(s)) return;
+    const p = point({ name: s.name, detail: s.city, lat: s.lat, lon: s.lon }, { via: true });
+    t.points.splice(bestIndex(p, t.points, distanceKm), 0, p); t.road = -1;
+  }
+  private swap(from: number, to: Station) { this.change((t) => { t.pinned = t.pinned.filter((p) => p.id !== from); t.avoided = [...new Set([...t.avoided, from])]; this.use(t, to); }); this.openStops.delete(from); }
+
+  private showStop(id: number | undefined) {
+    if (id == null) return;
+    this.openStops.add(id); this.list(true);
+    $('list').querySelector(`[data-charge="${id}"]`)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+
+  // Small windows over the map
+
+  private popFor = 0;
+  private closePop() { this.popFor++; const p = $('pop'); p.hidden = true; p.innerHTML = ''; }
+  private pop(html: string, xy: { x: number; y: number }, acts: Record<string, () => void>) {
+    const p = $('pop'), box = p.parentElement!;
+    p.innerHTML = html; p.hidden = false;
+    const w = p.offsetWidth, h = p.offsetHeight, above = xy.y > h + 24;
+    p.style.left = `${Math.min(Math.max(xy.x - w / 2, 8), box.clientWidth - w - 8)}px`;
+    p.style.top = `${Math.min(Math.max(above ? xy.y - h - 12 : xy.y + 14, 8), Math.max(8, box.clientHeight - h - 8))}px`;
+    p.onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-do]'); if (!b) return; const f = acts[b.dataset.do!]; this.closePop(); f?.(); };
+  }
+
+  private chargerPop(s: Station) {
+    const v = vehicleOf(this.settings), at = this.map.map!.project([s.lon, s.lat]);
+    const pinned = this.trip.pinned.some((p) => p.id === s.id), ready = this.trip.points.filter(Boolean).length > 1;
+    const unsure = teslaSiteOpen(s, isTeslaCar(v)) === 'unconfirmed' ? '<p class="hint">Tesla hasn’t confirmed this site takes other cars.</p>' : '';
+    this.pop(`<b>${esc(s.name)}</b><small>${esc([s.network, s.city].filter(Boolean).join(', '))}</small><p>${rateText(s.price)}${s.price.source === 'estimate' ? ' (typical)' : ''}, ${Math.round(s.kw)} kW, ${s.stalls} stall${s.stalls === 1 ? '' : 's'}</p>${unsure}<div class="acts">${ready ? `<button type="button" data-do="${pinned ? 'drop' : 'use'}">${pinned ? 'Don’t stop here' : 'Charge here'}</button>` : ''}<button type="button" data-do="close">Close</button></div>`, at,
+      { use: () => { this.openStops.add(s.id); this.change((t) => this.use(t, s)); }, drop: () => this.change((t) => { t.pinned = t.pinned.filter((p) => p.id !== s.id); }) });
+  }
+
+  private async spotPop(at: LatLon, xy: { x: number; y: number }) {
+    if (!$('pop').hidden) { this.closePop(); return; }
+    const mine = ++this.popFor;
+    let place: Place = { name: 'This spot', detail: '', ...at };
+    const draw = () => this.pop(`<b>${esc(place.name)}</b>${place.detail ? `<small>${esc(place.detail)}</small>` : ''}<div class="acts">${this.trip.points[0] && this.trip.points.at(-1) ? '<button type="button" data-do="stop">Add as a stop</button>' : ''}<button type="button" data-do="from">Start here</button><button type="button" data-do="to">Go here</button></div>`, xy, {
+      stop: () => this.addStop(place), from: () => this.change((t) => { t.points[0] = point(place); t.road = -1; }, true), to: () => this.change((t) => { t.points[t.points.length - 1] = point(place); t.road = -1; }, true),
+    });
+    draw();
+    const n = await this.env.services.nameOf(at).catch(() => undefined);
+    if (n && mine === this.popFor && !$('pop').hidden) { place = { ...n, ...at }; draw(); }
+  }
+
+  private addStop(place: Place) { this.change((t) => { const p = point(place); t.points.splice(bestIndex(p, t.points, distanceKm), 0, p); t.road = -1; }, true); }
+
+  // Clicks, keys and drags in the panel
+
+  private wire() {
+    const list = $('list'), rows = () => [...list.querySelectorAll<HTMLElement>('[data-row]')];
+    const pts = (order: number[]) => order.map((i) => this.trip.points[i]);
+    sortable(list, {
+      rows, start: () => this.hold(),
+      order: (o) => { const p = pts(o); this.map.sketch(p.filter(Boolean) as TripPoint[]); if (p.filter(Boolean).length > 1) void this.tryOut({ ...this.trip, points: p, road: -1 }); },
+      drop: (o, to) => { const p = pts(o); const key = p[to]?.key; this.letGo(); this.change((t) => { t.points = tidy(p); t.road = -1; }, true); const at = this.trip.points.findIndex((x) => x?.key === key); if (key) list.querySelector(`[data-row="${at}"]`)?.scrollIntoView({ block: 'nearest' }); },
+      cancel: () => { this.letGo(); this.paint(); },
+    });
+    list.addEventListener('keydown', (e) => {
+      const g = (e.target as HTMLElement).closest<HTMLElement>('[data-act=grip]');
+      if (!g || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      e.preventDefault();
+      const from = +g.dataset.i!, to = from + (e.key === 'ArrowUp' ? -1 : 1);
+      if (to < 0 || to >= this.trip.points.length) return;
+      this.change((t) => { t.points = tidy(moved(t.points, from, to)); t.road = -1; }, true);
+      list.querySelector<HTMLElement>(`[data-act=grip][data-i="${to}"]`)?.focus();
+    });
+    list.addEventListener('focusout', () => setTimeout(() => { if (this.listDirty) this.list(); }, 150));
+    document.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]'); if (b && b.tagName === 'BUTTON') this.act(b); });
+    document.addEventListener('change', (e) => {
+      const t = e.target as HTMLInputElement, a = t.dataset?.act, i = +(t.dataset?.i ?? 0);
+      const v = Math.min(Math.max(Math.round(+t.value) || 0, +(t.min || 0)), +(t.max || 1e9));
+      if (a === 'start') this.change((x) => { x.startSoC = v; });
+      else if (a === 'arrive') this.change((x) => { x.arriveSoC = v; });
+      else if (a === 'dwell') this.change((x) => { x.points[i]!.dwell = +t.value; });
+      else if (a === 'charge-here') this.change((x) => { x.points[i]!.chargeTo = +t.value || undefined; });
+    });
+    addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this.closePop();
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !(e.target as HTMLElement).matches?.('input,select') && !document.querySelector('dialog')) { e.preventDefault(); if (e.shiftKey) this.step(this.redoList, this.undoList); else this.step(this.undoList, this.redoList); }
+    });
+    this.map.map?.on('movestart', () => this.closePop());
+  }
+
+  private act(b: HTMLElement) {
+    const i = +(b.dataset.i ?? -1), id = +(b.dataset.id ?? 0), stop = +(b.dataset.stop ?? -1);
+    switch (b.dataset.act) {
+      case 'edit': this.editing = this.trip.points[i]!.key; this.list(true); break;
+      case 'remove': this.fitNext = true; this.change((t) => { if (t.points.length > 2) t.points.splice(i, 1); else t.points[i] = null; t.road = -1; t.points = tidy(t.points); }, true); break;
+      case 'open': if (this.openStops.has(id)) this.openStops.delete(id); else this.openStops.add(id); this.list(true); break;
+      case 'less': case 'more': { const s = this.now()?.plan.stops[stop]; if (s) this.setCharge(stop, Math.min(100, Math.max(Math.ceil(s.arriveSoC + 2), Math.round((s.departSoC + (b.dataset.act === 'more' ? 5 : -5)) / 5) * 5)), true); break; }
+      case 'auto': this.change((t) => { t.pinned = t.pinned.filter((p) => p.id !== id); }); break;
+      case 'keep': this.change((t) => { t.pinned = [...t.pinned, { id }]; }); break;
+      case 'skip': this.change((t) => { t.pinned = t.pinned.filter((p) => p.id !== id); t.avoided = [...new Set([...t.avoided, id])]; }); void this.dots(); break;
+      case 'unskip': this.change((t) => { t.avoided = []; }); void this.dots(); break;
+      case 'see': { const s = this.now()?.plan.stops.find((x) => x.charger.id === id); if (s) { this.map.flyTo(s.charger); if (matchMedia('(max-width: 860px)').matches) $('map').scrollIntoView({ behavior: 'smooth' }); } break; }
+      case 'food': void this.food(id); break;
+      case 'mode': this.change2((t) => { t.mode = b.dataset.mode as Trip['mode']; }); break;
+      case 'road': this.change2((t) => { t.road = i; }); break;
+      case 'avoid': { const k = b.dataset.k as keyof Settings['avoid']; this.fitNext = true; this.set({ ...this.settings, avoid: { ...this.settings.avoid, [k]: !this.settings.avoid[k] } }); break; }
+      case 'leave': void pickLeave(this.trip.leaveAt).then((t) => { if (t !== undefined && t !== this.trip.leaveAt) this.change((x) => { x.leaveAt = t; }); }); break;
+      case 'options': void editSettings(this.settings).then((s) => { if (s) this.set(s); }); break;
+      case 'adapter': { const v = vehicleOf(this.settings); if (this.adapter) this.set({ ...this.settings, port: { ...this.settings.port, [v.id]: { port: v.port, adapters: [...v.adapters, this.adapter] } } }); break; }
+      case 'again': void this.replan(); break;
+      case 'undo': this.step(this.undoList, this.redoList); break;
+      case 'redo': this.step(this.redoList, this.undoList); break;
+      case 'add': this.change((t) => { t.points.splice(t.points.length - 1, 0, null); }, true); $('list').querySelectorAll<HTMLInputElement>('.place.stop .search input').forEach((x) => x.focus()); break;
+      case 'shorter': this.fitNext = true; this.change((t) => { t.points = shorterOrder(t.points as TripPoint[], distanceKm) ?? t.points; t.road = -1; }, true); break;
+      case 'back': this.fitNext = true; this.change((t) => { t.points.reverse(); t.road = -1; t.pinned = []; }, true); break;
+      case 'new': this.fitNext = true; this.openStops.clear(); this.change((t) => { const n = newTrip(); Object.assign(t, n, { mode: t.mode, startSoC: t.startSoC, arriveSoC: t.arriveSoC }); }, true); this.nextEmpty(); break;
+      case 'send': { const n = this.now(); if (n) sendTrip(navStops(n.p.points, n.p.roads[n.p.road], n.plan), this.settings.avoid, this.env.shareable ? `${location.origin}${location.pathname}#t=${encodeTrip(this.trip, this.settings)}` : undefined); break; }
+    }
+  }
+
+  /** A change between plans that are already worked out, so nothing is looked up again. */
+  private change2(f: (t: Trip) => void) {
+    this.undoList.push(JSON.stringify(this.trip)); this.redoList = [];
+    this.trip = { ...this.trip };
+    f(this.trip); saveTrip(this.trip);
+    const p = this.planned;
+    if (!p) return;
+    p.road = this.trip.road >= 0 && this.trip.road < p.roads.length ? this.trip.road : bestRoad(p.roads, this.trip.mode, this.settings);
+    this.tolled = undefined; this.paint();
+    if (p.final && this.ctl) void this.tolls(p, this.ctl.signal);
+  }
+
+  private set(s: Settings) { this.settings = s; saveSettings(s); void this.dots(); void this.replan(); }
+
+  private async food(id: number) {
+    const s = this.now()?.plan.stops.find((x) => x.charger.id === id)?.charger;
+    if (!s) return;
+    if (!this.env.services.amenities) { this.nearby.set(id, 'failed'); this.list(true); return; }
+    this.nearby.set(id, 'asking'); this.list(true);
+    try { this.nearby.set(id, await this.env.services.amenities(s)); } catch { this.nearby.set(id, 'failed'); }
+    this.list();
+  }
+}
+
+/** The ends of a trip are real places. One that only shaped the road becomes a stop when it lands on an end. */
+export function tidy(points: (TripPoint | null)[]): (TripPoint | null)[] {
+  return points.map((p, i) => (p && (i === 0 || i === points.length - 1) && (p.via || p.dwell || p.chargeTo) ? { ...p, via: undefined, dwell: 0, chargeTo: undefined } : p));
+}
+
+const shortRoad = (name: string) => name.split(/[;,]/)[0].trim().slice(0, 22);
+export { KM_PER_MILE };

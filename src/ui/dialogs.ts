@@ -1,0 +1,142 @@
+import qrcode from 'qrcode-generator';
+import { KNOWN_NETWORKS } from '../engine/trip';
+import { PLUGS, type Plug } from '../engine/plugs';
+import { BUILT_INS, capacityText } from '../engine/vehicles';
+import { esc } from '../format';
+import { appleLink, googleLinks, type NavStop } from '../links';
+import type { Settings } from '../store';
+import { icon } from './look';
+
+/** Opens a dialog, closes on Escape, its X, or a click outside, and hands back when it's gone. */
+export function open(title: string, html: string, cls = ''): { box: HTMLDialogElement; closed: Promise<void> } {
+  const box = document.createElement('dialog');
+  box.className = `sheet ${cls}`;
+  box.setAttribute('aria-label', title);
+  box.innerHTML = `<header><h2>${esc(title)}</h2><button type="button" class="ghost" data-close aria-label="Close">${icon('x')}</button></header><div class="inner">${html}</div>`;
+  document.body.append(box);
+  const closed = new Promise<void>((ok) => box.addEventListener('close', () => { box.remove(); ok(); }));
+  box.addEventListener('click', (e) => { if (e.target === box || (e.target as HTMLElement).closest('[data-close]')) box.close(); });
+  box.showModal();
+  return { box, closed };
+}
+
+const check = (name: string, on: boolean, title: string, sub = '') => `<label class="check"><input type="checkbox" name="${name}"${on ? ' checked' : ''}><span>${title}${sub ? `<small>${sub}</small>` : ''}</span></label>`;
+const range = (name: string, v: number, min: number, max: number, step: number, title: string, unit: string, sub = '') =>
+  `<label class="range"><span>${title}<output data-for="${name}">${unit.replace('#', String(v))}</output></span><input type="range" name="${name}" min="${min}" max="${max}" step="${step}" value="${v}" data-unit="${esc(unit)}">${sub ? `<small>${sub}</small>` : ''}</label>`;
+
+/** Every setting on one page. Hands back the new settings when closed, or undefined when nothing changed. */
+export async function editSettings(s: Settings): Promise<Settings | undefined> {
+  const v = BUILT_INS.find((b) => b.id === s.vehicleId)!, p = s.port[v.id] ?? { port: v.port, adapters: v.adapters };
+  const cars = [...BUILT_INS].sort((a, b) => a.name.localeCompare(b.name) || a.trim.localeCompare(b.trim));
+  const { box, closed } = open('Car and trip options', `<form>
+    <fieldset><legend>Your car</legend>
+      <label class="line">Model<select name="vehicleId">${cars.map((c) => `<option value="${c.id}"${c.id === v.id ? ' selected' : ''}>${esc(c.name)} ${esc(c.trim)}</option>`).join('')}</select></label>
+      <p class="hint plain" data-car></p>
+      <label class="line">Charge port<select name="port">${PLUGS.map((x) => `<option${x === p.port ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
+      <div class="checks" data-adapters></div>
+      ${range('usePct', s.usePct, 70, 150, 5, 'Energy use', '#%', '100% is the usual for this car. Raise it for a roof box, a trailer or a lead foot.')}</fieldset>
+    <fieldset><legend>Driving</legend>
+      ${range('speedPct', s.speedPct, 80, 120, 5, 'Speed', '#% of the limit')}
+      ${range('maxMph', s.maxMph, 55, 90, 5, 'Never faster than', '# mph')}
+      ${check('weather', s.weather, 'Use the forecast', 'Wind, cold and heat for the hour you pass each place')}</fieldset>
+    <fieldset><legend>Charging</legend>
+      ${range('minSoC', s.minSoC, 0, 40, 5, 'Get to chargers with at least', '#%')}
+      ${range('maxSoC', s.maxSoC, 60, 100, 5, 'Charge up to', '#%', 'It goes past this only when the next charger is too far.')}
+      ${range('stopsBias', Math.round(s.stopsBias * 100), 0, 100, 25, 'Fewer long stops, or more short ones', '#% short')}
+      ${range('cheapestMaxExtra', s.cheapestMaxExtra, 0, 240, 15, 'Extra time you’d give to save money', '# min', '0 means any amount. The Cheapest plan stays inside this.')}
+      ${check('preferBigger', s.preferBigger, 'Prefer sites with four stalls or more', 'Fewer waits, and one broken stall doesn’t strand you')}
+      ${check('skipDealers', s.skipDealers, 'Skip car dealers', 'They often close at night or turn visitors away')}
+      ${check('teslaMember', s.teslaMember, 'I pay for Tesla’s charging membership')}</fieldset>
+    <fieldset><legend>Which chargers</legend>
+      <div class="chips">${KNOWN_NETWORKS.map((n) => `<label><input type="checkbox" name="net" value="${esc(n)}"${s.networks.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
+      <p class="hint plain">With none picked, it uses them all.</p>
+      ${range('maxPrice', Math.round(s.maxPrice * 100), 0, 100, 5, 'Most you’d pay', '# cents/kWh', '0 means any price.')}
+      ${range('minKW', s.minKW, 0, 350, 50, 'Slowest charger', '# kW')}</fieldset>
+    <fieldset><legend>Show</legend>${check('km', !s.miles, 'Kilometers and Celsius')}</fieldset>
+    <button type="button" class="main" data-close>Done</button></form>`, 'options');
+  const form = box.querySelector('form')!;
+  const car = () => BUILT_INS.find((b) => b.id === (form.elements.namedItem('vehicleId') as HTMLSelectElement).value)!;
+  const get = (n: string) => form.elements.namedItem(n) as HTMLInputElement;
+  const adapters = (have: Plug[]) => {
+    const port = get('port').value;
+    box.querySelector('[data-adapters]')!.innerHTML = PLUGS.filter((x) => x !== port && x !== 'CHAdeMO').map((x) => check(`ad-${x}`, have.includes(x), `I carry a ${x} adapter`)).join('');
+    box.querySelector('[data-car]')!.textContent = `${capacityText(car())}, up to ${car().maxChargeKW} kW. Range and charging come from published figures, not your car.`;
+  };
+  adapters(p.adapters);
+  form.addEventListener('input', (e) => {
+    const t = e.target as HTMLInputElement;
+    if (t.type === 'range') box.querySelector(`[data-for="${t.name}"]`)!.textContent = t.dataset.unit!.replace('#', t.value);
+    if (t.name === 'vehicleId') { const n = s.port[car().id] ?? car(); get('port').value = n.port; adapters(n.adapters); }
+    if (t.name === 'port') adapters([]);
+  });
+  form.addEventListener('submit', (e) => { e.preventDefault(); box.close(); });
+  let next: Settings | undefined;
+  box.addEventListener('close', () => {
+    const n = (k: string) => +get(k).value, b = (k: string) => get(k).checked;
+    const port = get('port').value as Plug, ads = PLUGS.filter((x) => (form.elements.namedItem(`ad-${x}`) as HTMLInputElement | null)?.checked);
+    const c = car(), usual = port === c.port && ads.join() === c.adapters.join();
+    const ports = { ...s.port };
+    if (usual) delete ports[c.id]; else ports[c.id] = { port, adapters: ads };
+    next = { ...s, vehicleId: c.id, port: ports, usePct: n('usePct'), speedPct: n('speedPct'), maxMph: n('maxMph'), weather: b('weather'), minSoC: n('minSoC'), maxSoC: Math.max(n('maxSoC'), n('minSoC') + 20),
+      stopsBias: n('stopsBias') / 100, cheapestMaxExtra: n('cheapestMaxExtra'), preferBigger: b('preferBigger'), skipDealers: b('skipDealers'), teslaMember: b('teslaMember'),
+      networks: [...form.querySelectorAll<HTMLInputElement>('[name=net]:checked')].map((x) => x.value), maxPrice: n('maxPrice') / 100, minKW: n('minKW'), miles: !b('km') };
+  }, { capture: true });
+  await closed;
+  return next && JSON.stringify(next) !== JSON.stringify(s) ? next : undefined;
+}
+
+/** Local time for a datetime input. */
+const local = (ms: number) => { const d = new Date(ms); return new Date(ms - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
+
+export async function pickLeave(at: number | null): Promise<number | null | undefined> {
+  const morning = (days: number, h: number) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, 0, 0, 0); return d.getTime(); };
+  const quick: [string, number][] = ([['Tonight 8 PM', morning(0, 20)], ['Tomorrow 6 AM', morning(1, 6)], ['Tomorrow 9 AM', morning(1, 9)]] as [string, number][]).filter(([, t]) => t > Date.now());
+  const { box, closed } = open('When do you leave?', `<div class="acts wide"><button type="button" data-at="0"${at ? '' : ' aria-pressed="true"'}>Now</button>${quick.map(([t, v]) => `<button type="button" data-at="${v}"${at === v ? ' aria-pressed="true"' : ''}>${t}</button>`).join('')}</div>
+    <label class="line">Or pick a time<input type="datetime-local" value="${local(at ?? morning(1, 8))}" min="${local(Date.now())}"></label>
+    <p class="hint plain">Prices by time of day and the forecast follow this. The forecast reaches 16 days out.</p><button type="button" class="main" data-set>Leave then</button>`);
+  let out: number | null | undefined;
+  box.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-at],[data-set]');
+    if (!b) return;
+    if (b.dataset.at != null) out = +b.dataset.at || null;
+    else { const t = new Date(box.querySelector('input')!.value).getTime(); if (!Number.isFinite(t)) return; out = t > Date.now() ? t : null; }
+    box.close();
+  });
+  await closed;
+  return out;
+}
+
+function qr(text: string): string {
+  const q = qrcode(0, 'M');
+  q.addData(text); q.make();
+  const n = q.getModuleCount();
+  let d = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x} ${y}h1v1h-1z`;
+  return `<svg class="qr" viewBox="-3 -3 ${n + 6} ${n + 6}" role="img" aria-label="QR code"><rect x="-3" y="-3" width="${n + 6}" height="${n + 6}" fill="#fff"/><path d="${d}" fill="#0F1512"/></svg>`;
+}
+
+/** Ways to get the trip onto a phone. `share` is this page with the trip in it, when the page has an address to share. */
+export function sendTrip(stops: NavStop[], avoid: Settings['avoid'], share: string | undefined) {
+  const google = googleLinks(stops, avoid), apple = appleLink(stops, avoid);
+  const charges = stops.filter((s) => s.kind === 'charge').length;
+  const ways: { id: string; name: string; links: string[]; note: string }[] = [
+    { id: 'apple', name: 'Apple Maps', links: [apple], note: 'Needs iOS 18.4 or newer.' },
+    { id: 'google', name: 'Google Maps', links: google, note: google.length > 1 ? `Google Maps takes nine stops at a time, so this trip comes in ${google.length} parts. Open the next one when you finish the last.` : '' },
+    ...(share ? [{ id: 'share', name: 'This planner', links: [share], note: 'Opens this same trip here. Anyone with the link sees the places in it.' }] : []),
+  ];
+  const { box } = open('Send to your phone', `<div class="seg" role="group">${ways.map((w, i) => `<button type="button" data-way="${i}">${w.name}</button>`).join('')}</div><div data-way-box></div>`, 'send');
+  let way = 0, part = 0;
+  const draw = () => {
+    const w = ways[way], link = w.links[part];
+    box.querySelectorAll('[data-way]').forEach((b, i) => b.setAttribute('aria-pressed', String(i === way)));
+    box.querySelector('[data-way-box]')!.innerHTML = `${w.links.length > 1 ? `<div class="seg small">${w.links.map((_, i) => `<button type="button" data-part="${i}" aria-pressed="${i === part}">Part ${i + 1}</button>`).join('')}</div>` : ''}
+      ${qr(link)}<p>Point your phone’s camera at the code.${w.id !== 'share' && charges ? ` ${charges === 1 ? 'Your charging stop is' : `All ${charges} charging stops are`} in it.` : ''} ${w.note}</p>
+      <div class="acts wide"><a class="button" href="${esc(link)}" target="_blank" rel="noopener">Open here</a><button type="button" data-copy>Copy link</button></div>`;
+  };
+  box.addEventListener('click', async (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('button');
+    if (b?.dataset.way) { way = +b.dataset.way; part = 0; draw(); } else if (b?.dataset.part) { part = +b.dataset.part; draw(); }
+    else if (b && 'copy' in b.dataset) { try { await navigator.clipboard.writeText(ways[way].links[part]); b.textContent = 'Copied'; } catch { b.textContent = 'Couldn’t copy'; } }
+  });
+  draw();
+}

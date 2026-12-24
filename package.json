@@ -16,7 +16,9 @@
     "vitest": "^2.1.9"
   },
   "dependencies": {
-    "maplibre-gl": "^4.7.1"
+    "@fontsource/overpass": "^5.3.1",
+    "maplibre-gl": "^4.7.1",
+    "qrcode-generator": "^2.0.4"
   },
   "private": true,
   "type": "module"

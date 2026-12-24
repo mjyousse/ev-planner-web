@@ -20,6 +20,7 @@ export interface DrivingRoute {
   travelTime: number;
   hasElevation: boolean;
   hasWeather: boolean;
+  /** True when most of the road has a real or router speed instead of one average. */
   hasSpeedLimits: boolean;
 }
 
@@ -67,14 +68,65 @@ export function routeFromCoordinates(coords: LatLon[], travelTime: number, spaci
   return { points, travelTime, hasElevation: false, hasWeather: false, hasSpeedLimits: false };
 }
 
-/** Nearest route point to a coordinate: its distance along the route and off it. */
-export function locate(route: DrivingRoute, c: LatLon): { routeKm: number; offRouteKm: number } {
-  let best = 0, bestD = Infinity;
-  route.points.forEach((p, i) => {
-    const d = fastDistanceKm(c.lat, c.lon, p.lat, p.lon);
-    if (d < bestD) { bestD = d; best = i; }
-  });
-  return { routeKm: route.points[best]?.km ?? 0, offRouteKm: bestD === Infinity ? 0 : bestD };
+/** Distance from a point to the road between two route points, and how far along that piece it falls (0 to 1). */
+export function toSegment(lat: number, lon: number, a: LatLon, b: LatLon): { km: number; t: number } {
+  const k = Math.cos(rad(lat));
+  const ax = (a.lon - lon) * k, ay = a.lat - lat, bx = (b.lon - lon) * k, by = b.lat - lat;
+  const dx = bx - ax, dy = by - ay;
+  const len = dx * dx + dy * dy;
+  const t = len > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / len)) : 0;
+  return { km: rad(Math.hypot(ax + dx * t, ay + dy * t)) * R, t };
+}
+
+export interface Spot { routeKm: number; offRouteKm: number }
+
+/**
+ * Finds where places sit along a route. Distances are to the road between the saved points, not to the nearest
+ * point, so a charger beside the road isn't counted as a detour. A coarse grid keeps it quick for 15,000 stations.
+ */
+export class RouteLocator {
+  private cells = new Map<string, number[]>();
+  private size: number;
+  constructor(private points: RoutePoint[], private maxKm: number) {
+    this.size = Math.max(0.1, (maxKm / 111) * 1.6);
+    let prev = '';
+    points.forEach((p, i) => {
+      const k = this.key(p.lat, p.lon);
+      const list = this.cells.get(k);
+      if (!list) this.cells.set(k, [i]); else if (prev !== k || list[list.length - 1] !== i) list.push(i);
+      prev = k;
+    });
+  }
+  private key(lat: number, lon: number) { return `${Math.floor(lat / this.size)}:${Math.floor(lon / this.size)}`; }
+
+  /** Undefined when the place is farther than maxKm from the route. */
+  locate(lat: number, lon: number): Spot | undefined { return this.passes(lat, lon).reduce<Spot | undefined>((b, p) => (!b || p.offRouteKm < b.offRouteKm - 1e-9 ? p : b), undefined); }
+
+  /** Every time the route goes by, in order. A trip out and back passes the same charger twice, and both count. */
+  passes(lat: number, lon: number): Spot[] {
+    const y = Math.floor(lat / this.size), x = Math.floor(lon / this.size);
+    const hits: Spot[] = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      for (const i of this.cells.get(`${y + dy}:${x + dx}`) ?? []) {
+        for (const j of [i - 1, i]) {
+          const a = this.points[j], b = this.points[j + 1];
+          if (!a || !b) continue;
+          const s = toSegment(lat, lon, a, b);
+          if (s.km <= this.maxKm) hits.push({ routeKm: a.km + (b.km - a.km) * s.t, offRouteKm: s.km });
+        }
+      }
+    }
+    hits.sort((a, b) => a.routeKm - b.routeKm);
+    const out: Spot[] = [];
+    let last = -Infinity;
+    for (const h of hits) {
+      const e = out[out.length - 1];
+      // One pass stays within reach of the place for a few times its width at most.
+      if (e && h.routeKm - last <= Math.max(10, this.maxKm * 2)) { if (h.offRouteKm < e.offRouteKm - 1e-9) out[out.length - 1] = h; } else out.push(h);
+      last = h.routeKm;
+    }
+    return out;
+  }
 }
 
 /** Indices roughly every `spacingKm`, always including the last point. */

@@ -1,0 +1,16 @@
+import '@fontsource/overpass/latin-700.css';
+import '@fontsource/overpass/latin-800.css';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import './style.css';
+import { App, type Env } from './app';
+import { PAGE } from './page';
+import { icon } from './ui/look';
+
+export function start(env: Env): App {
+  const root = document.createElement('div');
+  root.id = 'app';
+  root.innerHTML = PAGE.replace(/\{(\w+)\}/g, (_, n) => icon(n));
+  document.body.append(root);
+  if (env.preview) { const p = root.querySelector<HTMLElement>('#preview')!; p.textContent = env.preview; p.hidden = false; }
+  return new App(env);
+}

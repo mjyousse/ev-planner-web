@@ -1,7 +1,18 @@
 import { ChargeTable, coldChargeFactor } from './charge';
 import { RouteEnergy, type EnergyModel, type LegWeather } from './energy';
 import { totalKm, type DrivingRoute } from './geo';
-import { isTeslaOnly, networkPricePerKWh, priceNote, sessionCost, type Charger, type PriceInfo, type PriceSource } from './pricing';
+import { comparePrice, isTeslaSite, priceAt, sessionCost, type Charger, type PriceInfo } from './pricing';
+
+/** One of the driver's own stops, placed along the route. */
+export interface PlanWaypoint {
+  km: number;
+  dwellMinutes: number;
+  /** Leaves with at least this much because the car charges there, for example overnight at a hotel. */
+  chargeTo?: number;
+}
+
+/** A charger the driver chose. It is always stopped at, and leaves at `departSoC` when that is set. */
+export interface PinnedCharger { id: number; departSoC?: number }
 
 export interface PlannerInput {
   route: DrivingRoute;
@@ -10,7 +21,7 @@ export interface PlannerInput {
   startSoC: number;
   targetArrivalSoC: number;
   minChargerArrivalSoC: number;
-  /** $/hour you'd pay to save time. Higher favours speed over price. */
+  /** Dollars per hour you'd pay to save time. Higher favors speed over price. */
   valueOfTimePerHour?: number;
   stopOverheadMinutes?: number;
   /** Extra minutes counted against each stop when choosing (not shown as time). Higher = fewer, longer stops. */
@@ -18,7 +29,21 @@ export interface PlannerInput {
   socStep?: number;
   maxChargeSoC?: number;
   chargingEfficiency?: number;
-  teslaMember?: boolean;
+  /** Local minute of the day at the start, so time of day prices use the time you reach each charger. */
+  departureMinuteOfDay?: number;
+  /** Minutes to add to the clock at a point on the route when it's in another time zone. */
+  clockShiftAt?: (km: number) => number;
+  /** Dollars per km driven off the route and back (wear, tires, depreciation). Electricity is counted separately. */
+  detourCostPerKm?: number;
+  pruneByPrice?: boolean;
+  waypoints?: PlanWaypoint[];
+  pinned?: PinnedCharger[];
+  /** Smallest charge worth pulling off for, percent. */
+  minChargePct?: number;
+  /** Count sites with one to three stalls as riskier, since one car or one fault can block them. */
+  preferBiggerSites?: boolean;
+  /** Use a car dealer only when it saves this many minutes over anything else. */
+  dealerPenaltyMinutes?: number;
 }
 
 export interface PlannedStop {
@@ -29,14 +54,15 @@ export interface PlannedStop {
   chargeMinutes: number;
   energyKWh: number;
   cost: number;
-  pricePerKWh: number;
-  priceSource: PriceSource;
-  priceNote?: string;
-  priceInfo?: PriceInfo;
+  price: PriceInfo;
   driveMinutesFromPrevious: number;
   legWeather?: LegWeather;
   legSpeedKmh: number;
+  pinned: boolean;
 }
+
+/** Battery along the route: percent at each km, with two entries at the same km where the car charges. */
+export type SocPoint = [km: number, soc: number];
 
 export interface TripPlan {
   stops: PlannedStop[];
@@ -44,194 +70,258 @@ export interface TripPlan {
   driveMinutes: number;
   chargeMinutes: number;
   overheadMinutes: number;
+  waypointMinutes: number;
   totalMinutes: number;
   totalCost: number;
   totalKm: number;
   totalKWh: number;
+  detourKm: number;
+  finalLegMinutes: number;
+  finalLegKWh: number;
   weather?: LegWeather;
   finalLegWeather?: LegWeather;
   finalLegSpeedKmh: number;
-  energy: RouteEnergy;
+  soc: SocPoint[];
+  /** Minutes of driving from the start to each entry of `soc`, stops left out. */
+  lowestSoC: number;
 }
 
 export class UnreachableError extends Error {
-  constructor(public maxReachKm: number) {
-    super(`No charger combination reaches your destination with these limits (reachable to about ${Math.round(maxReachKm)} km). Try a lower arrival target or minimum charger arrival.`);
-  }
+  constructor(public maxReachKm: number) { super('No charging stops reach the destination with these limits.'); }
 }
 
-/** Stops that add less than this are not worth pulling off for. */
-export const MIN_CHARGE_PCT = 5;
-
-/** Keeps the strongest station within each 2 km stretch so the graph stays small. */
-export function prune(chargers: Charger[]): Charger[] {
+/** Keeps one station within each 2 km stretch so the search stays small: the strongest, or the cheapest. */
+export function prune(chargers: Charger[], byPrice = false, keep: Set<number> = new Set()): Charger[] {
+  const stronger = (c: Charger, e: Charger) => c.kw > e.kw || (c.kw === e.kw && c.detourKm < e.detourKm);
   const buckets = new Map<number, Charger>();
+  const kept: Charger[] = [];
   for (const c of chargers) {
+    if (keep.has(c.id)) { kept.push(c); continue; }
     const k = Math.floor(c.routeKm / 2);
     const e = buckets.get(k);
-    if (!e || c.powerKW > e.powerKW || (c.powerKW === e.powerKW && c.detourKm < e.detourKm)) buckets.set(k, c);
+    let better = !e;
+    if (e) {
+      const d = comparePrice(c) - comparePrice(e);
+      better = byPrice ? d < -0.02 || (Math.abs(d) <= 0.02 && stronger(c, e)) : stronger(c, e);
+    }
+    if (better) buckets.set(k, c);
   }
-  return [...buckets.values()];
+  return [...buckets.values(), ...kept];
 }
 
-class MinHeap<T> {
-  private items: [T, number][] = [];
-  get size() { return this.items.length; }
-  push(v: T, p: number) {
-    const it = this.items; it.push([v, p]);
-    let i = it.length - 1;
-    while (i > 0) { const q = (i - 1) >> 1; if (it[q][1] <= it[i][1]) break; [it[q], it[i]] = [it[i], it[q]]; i = q; }
+/** Binary heap over plain arrays. Searches push hundreds of thousands of entries, so no objects. */
+class Heap {
+  private p: number[] = [];
+  private v: number[] = [];
+  get size() { return this.p.length; }
+  push(value: number, priority: number) {
+    const { p, v } = this;
+    let i = p.length;
+    p.push(priority); v.push(value);
+    while (i > 0) {
+      const q = (i - 1) >> 1;
+      if (p[q] <= priority) break;
+      p[i] = p[q]; v[i] = v[q]; i = q;
+    }
+    p[i] = priority; v[i] = value;
   }
-  pop(): [T, number] | undefined {
-    const it = this.items;
-    if (!it.length) return undefined;
-    [it[0], it[it.length - 1]] = [it[it.length - 1], it[0]];
-    const top = it.pop()!;
-    let i = 0;
-    for (;;) {
-      const l = 2 * i + 1, r = l + 1; let m = i;
-      if (l < it.length && it[l][1] < it[m][1]) m = l;
-      if (r < it.length && it[r][1] < it[m][1]) m = r;
-      if (m === i) break;
-      [it[i], it[m]] = [it[m], it[i]]; i = m;
+  popPriority = 0;
+  pop(): number {
+    const { p, v } = this;
+    const top = v[0];
+    this.popPriority = p[0];
+    const lp = p.pop()!, lv = v.pop()!;
+    const n = p.length;
+    if (n) {
+      let i = 0;
+      for (;;) {
+        let c = 2 * i + 1;
+        if (c >= n) break;
+        if (c + 1 < n && p[c + 1] < p[c]) c++;
+        if (p[c] >= lp) break;
+        p[i] = p[c]; v[i] = v[c]; i = c;
+      }
+      p[i] = lp; v[i] = lv;
     }
     return top;
   }
 }
 
+interface Node { km: number; detourKm: number; charger?: Charger; chargeTo?: number; required: boolean; departSoC?: number; riskMinutes: number }
+
+const SLOTS = 1001;
+
 /**
- * Shortest-path search over (charger, departure SoC) states.
- * Cost = drive time + stop overhead + charge time + money ÷ value of time.
+ * Shortest-path search over (place, battery) states.
+ * Cost = drive time + stop overhead + charge time + money divided by the value of time.
+ * Pinned chargers and stops where the car charges can't be driven past.
  */
 export function plan(input: PlannerInput): TripPlan {
-  const vot = input.valueOfTimePerHour ?? 25;
+  const vot = Math.max(input.valueOfTimePerHour ?? 25, 1);
   const overhead = input.stopOverheadMinutes ?? 4;
   const penalty = input.stopPenaltyMinutes ?? 0;
   const socStep = input.socStep ?? 5;
   const maxSoC = input.maxChargeSoC ?? 100;
   const eff = input.chargingEfficiency ?? 0.92;
+  const minCharge = input.minChargePct ?? 5;
   const { route, model } = input;
   const profile = model.profile;
   const total = totalKm(route);
   const energy = new RouteEnergy(route, model);
   const usable = profile.usableKWh;
-  const detourWhPerKm = model.whPerKm(50);
+  const detourKWhPerKm = model.whPerKm(50) / 1000;
+  const secondsPerDollar = 3600 / vot;
+  const detourCost = input.detourCostPerKm ?? 0;
 
-  const candidates = prune(input.chargers.filter((c) => (profile.acceptsTesla || !isTeslaOnly(c)) && c.routeKm > 0.5 && c.routeKm < total - 0.5))
-    .sort((a, b) => a.routeKm - b.routeKm);
-  const nodeKm = [0, ...candidates.map((c) => c.routeKm), total];
-  const last = nodeKm.length - 1;
+  const pins = new Map((input.pinned ?? []).map((p) => [p.id, p]));
+  const usableChargers = input.chargers.filter((c) => c.routeKm > 0.5 && c.routeKm < total - 0.5);
+  const nodes: Node[] = prune(usableChargers, input.pruneByPrice, new Set(pins.keys())).map((c) => ({
+    km: c.routeKm, detourKm: c.detourKm, charger: c, required: !c.again && pins.has(c.id), departSoC: c.again ? undefined : pins.get(c.id)?.departSoC,
+    riskMinutes: (input.preferBiggerSites ? (c.stalls <= 1 ? 12 : c.stalls <= 3 ? 4 : 0) : 0) + (c.dealer ? input.dealerPenaltyMinutes ?? 0 : 0),
+  }));
+  const waypoints = [...(input.waypoints ?? [])].sort((a, b) => a.km - b.km);
+  for (const w of waypoints) if (w.chargeTo) nodes.push({ km: Math.min(Math.max(w.km, 0.01), total - 0.01), detourKm: 0, chargeTo: w.chargeTo, required: true, riskMinutes: 0 });
+  nodes.sort((a, b) => a.km - b.km);
+  nodes.unshift({ km: 0, detourKm: 0, required: true, riskMinutes: 0 });
+  nodes.push({ km: total, detourKm: 0, required: true, riskMinutes: 0 });
+  const last = nodes.length - 1;
+
+  const kWhAt = nodes.map((n) => energy.kWh(0, n.km));
+  const minAt = nodes.map((n) => energy.minutes(0, n.km));
+  const dwellAt = nodes.map((n) => waypoints.reduce((a, w) => a + (w.km <= n.km ? w.dwellMinutes : 0), 0));
+  /** The first place after each one that can't be skipped. */
+  const mustStop = new Int32Array(last + 1);
+  for (let i = last - 1, next = last; i >= 0; i--) { mustStop[i] = next; if (nodes[i].required) next = i; }
 
   const tables = new Map<string, ChargeTable>();
-  const table = (kw: number, scale: number) => {
-    const k = `${Math.round(kw)}:${Math.round(scale * 100)}`;
+  const nodeTable = nodes.map((n) => {
+    if (!n.charger) return undefined;
+    const scale = model.opts.useWeather ? coldChargeFactor(energy.temperatureAt(n.km)) : 1;
+    const cap = isTeslaSite(n.charger.network) ? profile.teslaCapKW ?? Infinity : Infinity;
+    const k = `${Math.round(n.charger.kw)}:${Math.round(scale * 100)}:${cap}`;
     let t = tables.get(k);
-    if (!t) { t = new ChargeTable(profile, kw, scale); tables.set(k, t); }
+    if (!t) { t = new ChargeTable(profile, n.charger.kw, scale, cap); tables.set(k, t); }
     return t;
-  };
+  });
 
-  type Link = { from: string; stop?: PlannedStop };
-  const keyOf = (node: number, soc: number) => `${node}|${Math.round(soc * 10)}`;
-  const nodeOf = (k: string) => parseInt(k, 10);
-  const start = keyOf(0, input.startSoC);
-  const best = new Map<string, number>([[start, 0]]);
-  const socOf = new Map<string, number>([[start, input.startSoC]]);
-  const link = new Map<string, Link>();
-  const heap = new MinHeap<string>();
+  const size = nodes.length * SLOTS;
+  const best = new Float64Array(size).fill(Infinity);
+  const socOf = new Float64Array(size);
+  const elapsedOf = new Float64Array(size);
+  const from = new Int32Array(size).fill(-1);
+  const arriveOf = new Float64Array(size);
+  const chargeOf = new Float64Array(size);
+  const costOf = new Float64Array(size);
+  const driveOf = new Float64Array(size);
+  const slot = (node: number, soc: number) => node * SLOTS + Math.min(Math.max(Math.round(soc * 10), 0), SLOTS - 1);
+  const start = slot(0, input.startSoC);
+  best[start] = 0; socOf[start] = input.startSoC;
+  const heap = new Heap();
   heap.push(start, 0);
-  let reachKm = 0;
-  let goal: string | undefined;
+  let reachKm = 0, goal = -1;
+  const minArrive = input.minChargerArrivalSoC;
+  const departs: number[] = [];
 
-  const relax = (s: string, cost: number, soc: number, l: Link) => {
-    if (cost < (best.get(s) ?? Infinity)) { best.set(s, cost); socOf.set(s, soc); link.set(s, l); heap.push(s, cost); }
-  };
+  while (heap.size) {
+    const s = heap.pop();
+    const cost = heap.popPriority;
+    if (cost > best[s] + 1e-9) continue;
+    const i = Math.floor(s / SLOTS);
+    if (i === last) { goal = s; break; }
+    const soc = socOf[s], elapsed = elapsedOf[s], a = nodes[i];
 
-  for (let top = heap.pop(); top; top = heap.pop()) {
-    const [state, cost] = top;
-    if (cost > (best.get(state) ?? Infinity) + 1e-9) continue;
-    const node = nodeOf(state);
-    if (node === last) { goal = state; break; }
-    const soc = socOf.get(state)!;
-    const fromKm = nodeKm[node];
-    const fromDetour = node === 0 ? 0 : candidates[node - 1].detourKm;
-
-    for (let j = node + 1; j <= last; j++) {
-      const toKm = nodeKm[j];
-      const toDetour = j === last ? 0 : candidates[j - 1].detourKm;
-      const legKWh = energy.kWh(fromKm, toKm) + ((fromDetour + toDetour) * detourWhPerKm) / 1000;
-      const arrive = soc - (legKWh / usable) * 100;
-      if (arrive < input.minChargerArrivalSoC - 40) break;
-      if (arrive >= 0) reachKm = Math.max(reachKm, toKm);
-      const driveMin = energy.minutes(fromKm, toKm) + ((fromDetour + toDetour) / 40) * 60;
+    for (let j = i + 1; j <= mustStop[i]; j++) {
+      const b = nodes[j];
+      const off = a.detourKm + b.detourKm;
+      const arrive = soc - ((kWhAt[j] - kWhAt[i] + off * detourKWhPerKm) / usable) * 100;
+      if (arrive < minArrive - 40) break;
+      if (arrive >= 0 && b.km > reachKm) reachKm = b.km;
+      const drive = minAt[j] - minAt[i] + (off / 40) * 60;
+      const base = cost + drive * 60 + off * detourCost * secondsPerDollar;
 
       if (j === last) {
         if (arrive < input.targetArrivalSoC - 1e-6) continue;
-        relax(keyOf(j, arrive), cost + driveMin * 60, arrive, { from: state });
+        const t = slot(j, arrive);
+        if (base < best[t]) { best[t] = base; socOf[t] = arrive; arriveOf[t] = arrive; driveOf[t] = drive; from[t] = s; heap.push(t, base); }
         continue;
       }
-      if (arrive < input.minChargerArrivalSoC - 1e-6) continue;
-      const charger = candidates[j - 1];
-      const price: PriceInfo = charger.price ?? { perKWh: networkPricePerKWh(charger.network, input.teslaMember), source: 'estimate' as const, note: priceNote(charger.network, input.teslaMember) };
-      const scale = model.opts.useWeather ? coldChargeFactor(energy.temperatureAt(toKm)) : 1;
-      const t = table(charger.powerKW, scale);
+      if (arrive < minArrive - 1e-6) continue;
+      const at = elapsed + drive + dwellAt[j] - dwellAt[i];
 
-      let departs: number[] = [];
-      for (let d = Math.floor(arrive / socStep) * socStep + socStep; d <= maxSoC + 1e-9; d += socStep) departs.push(d);
-      const need = input.targetArrivalSoC + (energy.kWh(toKm, total) / usable) * 100 + ((toDetour * detourWhPerKm) / 1000 / usable) * 100;
-      const roundedNeed = Math.ceil(need + 0.5);
-      if (roundedNeed > arrive && roundedNeed <= maxSoC) departs.push(roundedNeed);
-      if (roundedNeed <= maxSoC) departs = departs.filter((d) => d <= roundedNeed);
+      if (!b.charger) {
+        const leave = Math.max(arrive, b.chargeTo!);
+        const t = slot(j, leave);
+        if (base < best[t]) { best[t] = base; socOf[t] = leave; arriveOf[t] = arrive; chargeOf[t] = 0; costOf[t] = 0; driveOf[t] = drive; elapsedOf[t] = at; from[t] = s; heap.push(t, base); }
+        continue;
+      }
 
+      departs.length = 0;
+      if (b.departSoC != null) departs.push(Math.max(b.departSoC, Math.min(arrive + 1, 100)));
+      else {
+        const need = Math.ceil(input.targetArrivalSoC + ((kWhAt[last] - kWhAt[j] + b.detourKm * detourKWhPerKm) / usable) * 100 + 0.5);
+        // Never charge past what the rest of the trip needs, but a charge that small still counts as one stop.
+        const most = Math.min(maxSoC, Math.max(need, Math.ceil(arrive + minCharge)));
+        for (let d = Math.floor(arrive / socStep) * socStep + socStep; d <= most + 1e-9; d += socStep) if (d >= arrive + minCharge) departs.push(d);
+        if (most >= arrive + minCharge && departs[departs.length - 1] !== most) departs.push(most);
+      }
+      const minute = input.departureMinuteOfDay == null ? undefined
+        : (((input.departureMinuteOfDay + Math.round(at + (input.clockShiftAt?.(b.km) ?? 0))) % 1440) + 1440) % 1440;
+      const price = priceAt(b.charger.price, minute);
+      const table = nodeTable[j]!;
       for (const depart of departs) {
-        if (depart < arrive + MIN_CHARGE_PCT) continue;
-        const chargeMin = t.minutes(arrive, depart);
+        const minutes = table.minutes(arrive, depart);
         const kWh = ((depart - arrive) / 100) * usable;
-        const money = sessionCost(price, kWh / eff, chargeMin);
-        const stepCost = driveMin * 60 + (overhead + penalty) * 60 + chargeMin * 60 + (money / Math.max(vot, 1)) * 3600;
-        relax(keyOf(j, depart), cost + stepCost, depart, {
-          from: state,
-          stop: {
-            charger, routeKm: toKm, arriveSoC: arrive, departSoC: depart, chargeMinutes: chargeMin, energyKWh: kWh, cost: money,
-            pricePerKWh: price.perKWh, priceSource: price.source, priceNote: price.note, priceInfo: price, driveMinutesFromPrevious: driveMin, legSpeedKmh: 0,
-          },
-        });
+        const money = sessionCost(price, kWh / eff, minutes);
+        const c = base + (overhead + penalty + b.riskMinutes + minutes) * 60 + (money + (vot <= 5 ? b.riskMinutes / 6 : 0)) * secondsPerDollar;
+        const t = slot(j, depart);
+        if (c < best[t]) {
+          best[t] = c; socOf[t] = depart; arriveOf[t] = arrive; chargeOf[t] = minutes; costOf[t] = money; driveOf[t] = drive;
+          elapsedOf[t] = at + overhead + minutes; from[t] = s; heap.push(t, c);
+        }
       }
     }
   }
+  if (goal < 0) throw new UnreachableError(reachKm);
 
-  if (!goal) throw new UnreachableError(reachKm);
-
-  const stops: PlannedStop[] = [];
-  let cursor = goal;
-  let finalLegMin = 0, first = true;
-  for (let l = link.get(cursor); l; l = link.get(cursor)) {
-    if (first) {
-      const fn = nodeOf(l.from);
-      const det = fn === 0 ? 0 : candidates[fn - 1].detourKm;
-      finalLegMin = energy.minutes(nodeKm[fn], total) + (det / 40) * 60;
-      first = false;
-    }
-    if (l.stop) stops.push(l.stop);
-    cursor = l.from;
-  }
-  stops.reverse();
+  const path: number[] = [];
+  for (let s = goal; s >= 0; s = from[s]) path.push(s);
+  path.reverse();
 
   const weatherOn = model.opts.useWeather && route.hasWeather;
-  let prev = 0;
-  for (const s of stops) {
-    if (weatherOn) s.legWeather = energy.weather(prev, s.routeKm);
-    s.legSpeedKmh = energy.averageSpeedKmh(prev, s.routeKm);
-    prev = s.routeKm;
+  const stops: PlannedStop[] = [];
+  const soc: SocPoint[] = [[0, input.startSoC]];
+  let prevStopKm = 0, driveSince = 0, driveTotal = 0;
+  for (let p = 1; p < path.length; p++) {
+    const s = path[p], a = nodes[Math.floor(path[p - 1] / SLOTS)], b = nodes[Math.floor(s / SLOTS)];
+    // Battery every few km between the two, for the chart.
+    const leaving = socOf[path[p - 1]];
+    const pieces = Math.max(1, Math.round((b.km - a.km) / 6));
+    const out = (a.detourKm * detourKWhPerKm) / usable * 100;
+    for (let q = 1; q < pieces; q++) { const km = a.km + ((b.km - a.km) * q) / pieces; soc.push([km, leaving - out - (energy.kWh(a.km, km) / usable) * 100]); }
+    soc.push([b.km, arriveOf[s]]);
+    driveSince += driveOf[s]; driveTotal += driveOf[s];
+    if (b.charger) {
+      const minuteBase = input.departureMinuteOfDay;
+      const at = elapsedOf[s] - overhead - chargeOf[s];
+      const minute = minuteBase == null ? undefined : (((minuteBase + Math.round(at + (input.clockShiftAt?.(b.km) ?? 0))) % 1440) + 1440) % 1440;
+      stops.push({
+        charger: b.charger, routeKm: b.km, arriveSoC: arriveOf[s], departSoC: socOf[s], chargeMinutes: chargeOf[s],
+        energyKWh: ((socOf[s] - arriveOf[s]) / 100) * usable, cost: costOf[s], price: priceAt(b.charger.price, minute),
+        driveMinutesFromPrevious: driveSince, legWeather: weatherOn ? energy.weather(prevStopKm, b.km) : undefined,
+        legSpeedKmh: energy.averageSpeedKmh(prevStopKm, b.km), pinned: b.required,
+      });
+      prevStopKm = b.km; driveSince = 0;
+    }
+    if (p < path.length - 1) soc.push([b.km, socOf[s]]);
   }
   const charge = stops.reduce((a, s) => a + s.chargeMinutes, 0);
-  const drive = stops.reduce((a, s) => a + s.driveMinutesFromPrevious, 0) + finalLegMin;
-  const overheadMin = stops.length * overhead;
+  const dwell = waypoints.reduce((a, w) => a + w.dwellMinutes, 0);
   return {
-    stops, arrivalSoC: socOf.get(goal)!, driveMinutes: drive, chargeMinutes: charge, overheadMinutes: overheadMin,
-    totalMinutes: drive + charge + overheadMin, totalCost: stops.reduce((a, s) => a + s.cost, 0), totalKm: total,
-    totalKWh: energy.kWh(0, total),
-    weather: weatherOn ? energy.weather(0, total) : undefined,
-    finalLegWeather: weatherOn ? energy.weather(prev, total) : undefined,
-    finalLegSpeedKmh: energy.averageSpeedKmh(prev, total), energy,
+    stops, arrivalSoC: socOf[goal], driveMinutes: driveTotal, chargeMinutes: charge, overheadMinutes: stops.length * overhead, waypointMinutes: dwell,
+    totalMinutes: driveTotal + charge + stops.length * overhead + dwell, totalCost: stops.reduce((a, s) => a + s.cost, 0), totalKm: total,
+    totalKWh: energy.kWh(0, total), detourKm: stops.reduce((a, s) => a + 2 * s.charger.detourKm, 0),
+    finalLegMinutes: driveSince, finalLegKWh: energy.kWh(prevStopKm, total),
+    weather: weatherOn ? energy.weather(0, total) : undefined, finalLegWeather: weatherOn ? energy.weather(prevStopKm, total) : undefined,
+    finalLegSpeedKmh: energy.averageSpeedKmh(prevStopKm, total), soc, lowestSoC: Math.min(...soc.map((x) => x[1])),
   };
 }

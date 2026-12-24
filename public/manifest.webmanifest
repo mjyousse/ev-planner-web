@@ -1,12 +1,12 @@
 {
   "name": "EV Planner",
   "short_name": "EV Planner",
-  "description": "EV road-trip planner with charging stops, weather, speed limits and price estimates.",
+  "description": "Plan an EV road trip by dragging it into shape. Charging stops, prices and battery update as you go.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0b1220",
-  "theme_color": "#10b981",
+  "background_color": "#F5F6F3",
+  "theme_color": "#0A5C38",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
