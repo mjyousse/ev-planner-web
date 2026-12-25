@@ -12,6 +12,8 @@ export interface Leg {
   road: string;
   /** How many km of what the driver wants to avoid are still in it. Only set when they asked to avoid something. */
   left?: Left;
+  /** The usual road, given because the one that avoids things couldn't be had: no answer, or no such road. */
+  plain?: 'silent' | 'refused';
 }
 export interface Left { tolls: number; highways: number; ferries: number }
 

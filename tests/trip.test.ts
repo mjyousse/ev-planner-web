@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { RouteLocator, routeFromCoordinates } from '../src/engine/geo';
 import { plan, UnreachableError } from '../src/engine/planner';
 import { comparePrice, feedPrice, feedStationId, priceAt, teslaSiteOpen } from '../src/engine/pricing';
-import { buildStations, energyModel, planCautions, planTrip, soundsLikeDealer } from '../src/engine/trip';
+import { buildStations, chargerChain, energyModel, hopKey, planCautions, planTrip, soundsLikeDealer } from '../src/engine/trip';
 import { EV9_GTLINE, siteKW } from '../src/engine/vehicles';
 import { charger, options, station, straightRoute } from './helpers';
 
@@ -34,6 +34,18 @@ describe('stations', () => {
     expect(soundsLikeDealer('Walmart 1065', 'Electrify America', 4)).toBe(false);
     expect(soundsLikeDealer('Ford City Mall', 'EVgo', 4)).toBe(false);
     expect(buildStations([{ nrel_id: 5, lat: 30, lon: -97, name: 'X', facility_type: 'CAR_DEALER' }], false)[0].dealer).toBe(true);
+  });
+});
+
+describe('a way through chargers', () => {
+  const from = { lat: 30, lon: -97 }, to = { lat: 32.9, lon: -97 };
+  const near = station(160, { lon: -97 }), side = station(160, { lon: -96.2 });
+  it('goes the straightest way first', () => { expect(chargerChain(from, to, [near, side], options())).toEqual([near]); });
+  it('turns to another charger once the real road to the first turns out too long', () => {
+    expect(chargerChain(from, to, [near, side], options(), [], { [hopKey(0, near.id)]: 700 })).toEqual([side]);
+  });
+  it('finds nothing when every hop is too long', () => {
+    expect(chargerChain(from, to, [near, side], options(), [], { [hopKey(0, near.id)]: 700, [hopKey(0, side.id)]: 700 })).toBeUndefined();
   });
 });
 

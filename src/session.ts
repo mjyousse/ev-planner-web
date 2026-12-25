@@ -3,7 +3,7 @@ import { distanceKm, RouteLocator, type DrivingRoute, type LatLon, type RoutePoi
 import type { PlanWaypoint, TripPlan } from './engine/planner';
 import type { Charger, Station } from './engine/pricing';
 import { applyElevation, applyWeather, cellCenter, cellKey, clockSteps, joinLegs, legPoints, spread, type LegPoints } from './engine/road';
-import { KM_PER_MILE, type Caution, type CheaperPick, type TripOptions } from './engine/trip';
+import { hopKey, KM_PER_MILE, type Caution, type CheaperPick, type TripOptions } from './engine/trip';
 import { estimateTolls, type TollEstimate } from './engine/tolls';
 import type { FeedSource } from './services/feed';
 import { RouteError, type HourlyWeather, type Left, type Leg, type Services, type TollRoad } from './services/net';
@@ -31,6 +31,8 @@ export interface Road {
   tollCost?: TollEstimate;
   /** Set when the driver asked to avoid something: km of it that are still here. */
   left?: Left;
+  /** Set when this is the usual road because the avoiding one couldn't be had. */
+  plain?: Leg['plain'];
 }
 
 export interface Planned {
@@ -161,6 +163,8 @@ export class Session {
     if (known) return known.map((c) => [c]);
     if (points.length === 2 && !quick) {
       const got = await this.services.route(points, { avoid: s.avoid, alternatives: true, quick: false, signal });
+      // The stand-in road isn't kept, so the next try asks again.
+      if (got[0][0].plain) return got.slice(0, 1).map((legs) => [{ leg: legs[0], pts: legPoints(legs[0]), climbed: false }]);
       const list = got.slice(0, 3).map((legs, i) => (i === 0 ? this.keep(keys[0], legs[0]) : { leg: legs[0], pts: legPoints(legs[0]), climbed: false }));
       this.choices.set(keys[0], list);
       if (this.choices.size > 20) this.choices.delete(this.choices.keys().next().value!);
@@ -172,7 +176,7 @@ export class Session {
       let j = i;
       while (j + 1 < keys.length && !out[j + 1]) j++;
       const [legs] = await this.services.route(points.slice(i, j + 2), { avoid: s.avoid, alternatives: false, quick, signal });
-      legs.forEach((leg, k) => { out[i + k] = quick ? { leg, pts: legPoints(leg), climbed: false } : this.keep(keys[i + k], leg); });
+      legs.forEach((leg, k) => { out[i + k] = quick || leg.plain ? { leg, pts: legPoints(leg), climbed: false } : this.keep(keys[i + k], leg); });
       i = j;
     }
     return [out as CachedLeg[]];
@@ -268,7 +272,7 @@ export class Session {
       if (!a.ok) { reach.push({ coords, reachKm: a.reachKm }); continue; }
       const longest = legs.reduce((x, y) => (y.leg.km > x.leg.km ? y : x));
       const left = legs.some((l) => l.leg.left) ? legs.reduce((s, l) => ({ tolls: s.tolls + (l.leg.left?.tolls ?? 0), highways: s.highways + (l.leg.left?.highways ?? 0), ferries: s.ferries + (l.leg.left?.ferries ?? 0) }), { tolls: 0, highways: 0, ferries: 0 }) : undefined;
-      done.push({ left, name: longest.leg.road, coords, route, pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
+      done.push({ left, plain: legs.find((l) => l.leg.plain)?.leg.plain, name: longest.leg.road, coords, route, pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
     }
     return { done, reach };
   }
@@ -287,7 +291,7 @@ export class Session {
     const early = o.quick ? undefined : this.loadStates(this.feed.states(points));
     let roads = await this.roads(points, s, !!o.quick, o.signal);
     o.signal?.throwIfAborted();
-    const notes: string[] = [];
+    const notes: string[] = [], wayNotes: string[] = [], direct = roads[0], known: Record<string, number>[] = points.slice(1).map(() => ({}));
     let extra = new Map<number, LatLon[]>();
     const every = (list: CachedLeg[][]) => list.flatMap((legs) => legs.flatMap((l) => l.pts.points));
     if (!o.quick) {
@@ -296,7 +300,7 @@ export class Session {
       if (failed.length) notes.push(`The charger list didn’t load for ${[...new Set(failed)].join(', ')}, so stops there are missing. Try again in a minute.`);
       o.signal?.throwIfAborted();
     }
-    const answer = (list: Road[], final: boolean): Planned => ({ points, roads: list, road: trip.road >= 0 && trip.road < list.length ? trip.road : bestRoad(list, trip.mode, s), leaveAt, final, notes: [...notes], options, feedDate: this.feedDate });
+    const answer = (list: Road[], final: boolean): Planned => ({ points, roads: list, road: trip.road >= 0 && trip.road < list.length ? trip.road : bestRoad(list, trip.mode, s), leaveAt, final, notes: [...plainNote(list, s), ...wayNotes, ...notes], options, feedDate: this.feedDate });
 
     o.status?.('Working out the stops');
     let first = await this.solve(trip, points, extra, roads, s, leaveAt, options);
@@ -309,6 +313,7 @@ export class Session {
       o.status?.('Looking for a road with better chargers');
       better = await this.viaChargers(points, roads[0], s, options, trip.avoided, true, o.signal).catch(() => undefined);
       o.signal?.throwIfAborted();
+      if (better?.roads.some((l) => l.some((c) => c.leg.plain))) better = undefined;
       if (better) { this.better.set(placeKey, better); if (this.better.size > 12) this.better.delete(this.better.keys().next().value!); }
     }
     const withBetter = async (list: Road[]) => {
@@ -321,7 +326,7 @@ export class Session {
     first.done = await withBetter(first.done);
     if (!first.done.length) {
       if (o.quick) throw new NoWayError('Not enough chargers on this road', first.reach[0]);
-      const found = await this.findAnotherWay(trip, points, roads[0], s, leaveAt, options, notes, o);
+      const found = await this.findAnotherWay(trip, points, direct, s, leaveAt, options, wayNotes, known, o);
       if (!found) throw await this.explain(first.reach, points, trip, roads, s, leaveAt, options);
       ({ first, roads, extra, used } = found);
     }
@@ -342,39 +347,95 @@ export class Session {
     o.signal?.throwIfAborted();
     if (last.done.length) return answer(last.done, true);
     // Hills or cold used up the margin the first answer had.
-    const found = await this.findAnotherWay(trip, points, roads[0], s, leaveAt, options, notes, o);
+    const found = await this.findAnotherWay(trip, points, direct, s, leaveAt, options, wayNotes, known, o, async (list) => {
+      await Promise.all([this.climb(list), s.weather && !beyond ? this.forecast(every(list), leaveAt + longest * 60_000 * 1.3) : true]);
+    });
     if (!found) throw await this.explain(last.reach, points, trip, roads, s, leaveAt, options);
     return answer(found.first.done, true);
   }
 
   private better = new Map<string, { extra: Map<number, LatLon[]>; roads: CachedLeg[][] }>();
   /** The road through the quickest chain of chargers, or undefined when that's the direct road anyway. */
-  private async viaChargers(points: TripPoint[], direct: CachedLeg[], s: Settings, options: TripOptions, avoided: number[], fast: boolean, signal?: AbortSignal) {
-    const box = points.flatMap((p, i) => (i ? [0, 0.25, 0.5, 0.75, 1].flatMap((t) => { const a = points[i - 1]; const m = { lat: a.lat + (p.lat - a.lat) * t, lon: a.lon + (p.lon - a.lon) * t }; return [m, { lat: m.lat + 2, lon: m.lon }, { lat: m.lat - 2, lon: m.lon }, { lat: m.lat, lon: m.lon + 2.4 }, { lat: m.lat, lon: m.lon - 2.4 }]; }) : []));
+  private async viaChargers(points: TripPoint[], direct: CachedLeg[], s: Settings, options: TripOptions, avoided: number[], fast: boolean, signal?: AbortSignal, known: Record<string, number>[] = [], margins: number[] = []) {
+    // Every state the chain might want. Sampled closely and wide on long trips, since a missing state looks like a gap.
+    const box = points.slice(1).flatMap((p, i) => {
+      const a = points[i], km = distanceKm(a, p), n = Math.max(4, Math.ceil(km / 120)), wide = km > 900 ? [2, 4] : [2];
+      return Array.from({ length: n + 1 }, (_, k) => ({ lat: a.lat + ((p.lat - a.lat) * k) / n, lon: a.lon + ((p.lon - a.lon) * k) / n }))
+        .flatMap((m) => [m, ...wide.flatMap((w) => [{ lat: m.lat + w, lon: m.lon }, { lat: m.lat - w, lon: m.lon }, { lat: m.lat, lon: m.lon + w * 1.2 }, { lat: m.lat, lon: m.lon - w * 1.2 }])]);
+    });
     await this.loadStates(this.feed.states(box));
     signal?.throwIfAborted();
     const road = new RouteLocator(joinLegs(direct.map((c) => c.pts)).route.points, 2.5);
-    const extra = new Map<number, LatLon[]>();
+    const extra = new Map<number, LatLon[]>(), chains: Station[][] = [];
     for (let i = 0; i < points.length - 1; i++) {
-      const chain = await this.ask<Station[] | undefined>({ type: 'chain', from: points[i], to: points[i + 1], options: { ...options, startSoC: i ? Math.min(options.maxChargeSoC, 80) : options.startSoC, minKW: fast ? Math.max(options.minKW, 100) : options.minKW }, avoided });
+      const look = (margin: number) => this.ask<Station[] | undefined>({ type: 'chain', from: points[i], to: points[i + 1], options: { ...options, startSoC: i ? Math.min(options.maxChargeSoC, 80) : options.startSoC, minKW: fast ? Math.max(options.minKW, 100) : options.minKW }, avoided, known: known[i], margin });
+      const margin = margins[i] ?? 1, chain = (await look(margin)) ?? (margin < 1 ? await look(1) : undefined);
+      chains.push(chain ?? []);
       const off = (chain ?? []).filter((c) => !road.locate(c.lat, c.lon));
-      if (off.length) extra.set(i, off.slice(0, 8).map((c) => ({ lat: c.lat, lon: c.lon })));
+      if (off.length) extra.set(i, off.slice(0, 40).map((c) => ({ lat: c.lat, lon: c.lon })));
     }
     if (!extra.size) return undefined;
-    const through = points.flatMap((p, i) => [p as LatLon, ...(extra.get(i) ?? [])]);
-    const roads = await this.roads(through, s, false, signal);
+    return { extra, roads: await this.through(points, extra, s, signal), chains };
+  }
+
+  private async through(points: TripPoint[], extra: Map<number, LatLon[]>, s: Settings, signal?: AbortSignal) {
+    const roads = await this.roads(points.flatMap((p, i) => [p as LatLon, ...(extra.get(i) ?? [])]), s, false, signal);
     await this.loadStates(this.feed.states(roads.flatMap((l) => l.flatMap((c) => c.pts.points.filter((_, i) => i % 12 === 0)))));
-    return { extra, roads };
+    return roads;
   }
 
   /** The direct road can't be driven with these limits: look for a charger chain off it, then accept thinner margins. */
-  private async findAnotherWay(trip: Trip, points: TripPoint[], direct: CachedLeg[], s: Settings, leaveAt: number, options: TripOptions, notes: string[], o: { signal?: AbortSignal; status?: (t: string) => void }) {
+  private async findAnotherWay(trip: Trip, points: TripPoint[], direct: CachedLeg[], s: Settings, leaveAt: number, options: TripOptions, notes: string[], known: Record<string, number>[], o: { signal?: AbortSignal; status?: (t: string) => void }, ready?: (roads: CachedLeg[][]) => Promise<void>) {
+    notes.length = 0;
     o.status?.('Looking for a way with more chargers');
     const thin = { ...options, minChargerArrivalSoC: Math.min(options.minChargerArrivalSoC, 5), targetArrivalSoC: Math.min(options.targetArrivalSoC, 5), maxChargeSoC: 100 };
-    const way = await this.viaChargers(points, direct, s, options, trip.avoided, false, o.signal);
-    if (way) {
-      const { extra, roads } = way;
-      for (const used of [options, thin]) {
+    // The first chain is a guess from straight lines. When its road is longer than guessed, tell it the real lengths and
+    // ask again, so it stops cutting through mountains and finds the interstate with chargers on it.
+    // Each round also leaves a little more battery to spare, since hills, cold and wind take their share.
+    const ways: NonNullable<Awaited<ReturnType<Session['viaChargers']>>>[] = [];
+    const margins = points.slice(1).map(() => (ready ? 0.92 : 1));
+    let last = '';
+    // Roads that avoid something come slowly, so the search runs on usual ones and only a chain that works is asked for again.
+    const picky = s.avoid.tolls || s.avoid.highways || s.avoid.ferries, usual = picky ? { ...s, avoid: { tolls: false, highways: false, ferries: false } } : s;
+    let short = 0;
+    const works = async (way: (typeof ways)[number]) => {
+      await ready?.(way.roads);
+      o.signal?.throwIfAborted();
+      const { done, reach } = await this.solve(trip, points, way.extra, way.roads, s, leaveAt, options);
+      // Which part of the trip it ran short on, so only that part gets more to spare.
+      let at = 0, km = 0;
+      if (!done.length) for (short = 0; short < points.length - 2; short++) { const n = (way.extra.get(short)?.length ?? 0) + 1; km += way.roads[0].slice(at, at + n).reduce((a, c) => a + c.pts.km, 0); at += n; if (km > (reach[0]?.reachKm ?? 0) + 1) break; }
+      return done.length > 0;
+    };
+    const asAsked = async (way: (typeof ways)[number]) => (picky ? { ...way, roads: await this.through(points, way.extra, s, o.signal) } : way);
+    // A charger at a plaza on a turnpike can only be had by paying, so the search leaves it out.
+    const skip = [...trip.avoided];
+    const paid = (way: (typeof ways)[number]) => {
+      const found: number[] = [];
+      let at = 0;
+      way.chains.forEach((chain, i) => { const via = way.extra.get(i) ?? []; via.forEach((v, k) => { const [a, b] = [way.roads[0][at + k], way.roads[0][at + k + 1]].map((c) => c?.leg); if (s.avoid.tolls && (a?.left?.tolls ?? 0) > 3 && (b?.left?.tolls ?? 0) > 3) { const c = chain.find((x) => x.lat === v.lat && x.lon === v.lon); if (c) found.push(c.id); } }); at += via.length + 1; });
+      return found;
+    };
+    let guess: (typeof ways)[number] | undefined, firstGuess: typeof guess;
+    for (let round = 0; round < 8 + 2 * (points.length - 2); round++) {
+      let way = await this.viaChargers(points, direct, usual, options, skip, false, o.signal, known, margins);
+      o.signal?.throwIfAborted();
+      if (!way) break;
+      const chain = way.chains.map((c) => c.map((x) => x.id).join()).join('|'), again = chain === last;
+      guess = way; firstGuess ??= way; last = chain;
+      if (!again && await works(way)) {
+        way = await asAsked(way);
+        const plaza = picky ? paid(way) : [];
+        if (plaza.length && !skip.includes(plaza[0])) { skip.push(...plaza); ways.push(way); continue; }
+        if (!picky || await works(way)) { ways.splice(0, ways.length, way); break; }
+        ways.push(way);
+      }
+      this.learnHops(points, way, known);
+      if (round || again) margins[short] -= 0.05;
+    }
+    if (!ways.length && guess && firstGuess) ways.push(...(await Promise.all([...new Set([firstGuess, guess])].map(asAsked))));
+    for (const used of [options, thin]) {
+      for (const { extra, roads } of ways.slice(-3).reverse()) {
         const first = await this.solve(trip, points, extra, roads, s, leaveAt, used);
         if (first.done.length) {
           const added = Math.round((first.done[0].km - direct.reduce((a, c) => a + c.pts.km, 0)) / KM_PER_MILE);
@@ -389,6 +450,18 @@ export class Session {
     if (!first.done.length) return undefined;
     notes.push(`This one cuts it close. The lowest point is ${Math.round(first.done[0].fastest.lowestSoC)}%, under your usual limit. Driving slower or starting fuller helps.`);
     return { first, roads: [direct], extra: none, used: thin };
+  }
+
+  /** Notes how long each hop of a chain of chargers really is by road. */
+  private learnHops(points: TripPoint[], way: { extra: Map<number, LatLon[]>; roads: CachedLeg[][]; chains: Station[][] }, known: Record<string, number>[]) {
+    let at = 0;
+    way.chains.forEach((chain, i) => {
+      const n = (way.extra.get(i)?.length ?? 0) + 1, { route, endsKm } = joinLegs(way.roads[0].slice(at, at + n).map((c) => c.pts)), road = new RouteLocator(route.points, 3);
+      at += n;
+      let from = 0, id = 0;
+      for (const c of chain) { const km = road.locate(c.lat, c.lon)?.routeKm; if (km === undefined) { id = NaN; continue; } if (!Number.isNaN(id) && km > from) known[i][hopKey(id, c.id)] = km - from; from = km; id = c.id; }
+      if (!Number.isNaN(id)) known[i][hopKey(id, -1)] = endsKm.at(-1)! - from;
+    });
   }
 
   /** Says how far the car gets, and whether an adapter would open a way through. */
@@ -407,6 +480,14 @@ export class Session {
     }
     return new NoWayError(`Your car can get about ${miles} miles from ${points[0].name}, and then there’s no charger it can reach. Try starting with more battery or adding a stop to steer around the gap.`, far);
   }
+}
+
+/** Says so when the road shown isn't the one that was asked for. */
+function plainNote(roads: Road[], s: Settings): string[] {
+  const why = roads.find((r) => r.plain)?.plain, a = s.avoid;
+  if (!why) return [];
+  const what = [a.tolls && 'tolls', a.highways && 'highways', a.ferries && 'ferries'].filter(Boolean).join(' or ');
+  return [why === 'refused' ? `There’s no way to make all of this trip without ${what}, so part of it is the usual road.` : `The free service that finds roads without ${what} isn’t answering, so this is the usual road and may have some. Try again in a minute.`];
 }
 
 /** Finds where toll pieces sit along a road and joins the ones that touch. */

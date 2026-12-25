@@ -190,9 +190,10 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
 
 /**
  * Finds a way between two places when the direct road has no usable chargers: the quickest chain of chargers in straight
- * lines, stretched by a typical road factor. The caller routes through the ones it returns.
+ * lines, stretched by a typical road factor. The caller routes through the ones it returns. `known` holds real road km
+ * for hops already driven that way, keyed by `hopKey`, since mountain roads run far longer than the factor.
  */
-export function chargerChain(from: LatLon, to: LatLon, stations: Station[], o: TripOptions, avoided: number[] = []): Station[] | undefined {
+export function chargerChain(from: LatLon, to: LatLon, stations: Station[], o: TripOptions, avoided: number[] = [], known: Record<string, number> = {}, margin = 1): Station[] | undefined {
   const ROAD = 1.22;
   const model = energyModel(o);
   const kWhPerKm = (model.whPerKm(115) / 1000) * 1.08;
@@ -210,7 +211,8 @@ export function chargerChain(from: LatLon, to: LatLon, stations: Station[], o: T
   const nodes: LatLon[] = [from, ...cells.values(), to];
   const list = [...cells.values()];
   const end = nodes.length - 1;
-  const rangeKm = (pct: number) => ((pct / 100) * usable) / kWhPerKm / ROAD;
+  const rangeKm = (pct: number) => (((pct / 100) * usable) / kWhPerKm) * margin;
+  const id = (k: number) => (k === 0 ? 0 : k === end ? -1 : list[k - 1].id);
   const first = rangeKm(o.startSoC - o.minChargerArrivalSoC), hop = rangeKm(Math.max(o.maxChargeSoC, 95) - o.minChargerArrivalSoC), lastHop = rangeKm(Math.max(o.maxChargeSoC, 95) - o.targetArrivalSoC);
   const cost = new Float64Array(nodes.length).fill(Infinity), prev = new Int32Array(nodes.length).fill(-1), done = new Uint8Array(nodes.length);
   cost[0] = 0;
@@ -223,11 +225,13 @@ export function chargerChain(from: LatLon, to: LatLon, stations: Station[], o: T
     for (let k = 1; k < nodes.length; k++) {
       if (done[k]) continue;
       if (Math.abs(nodes[k].lat - nodes[i].lat) > 6) continue;
-      const d = distanceKm(nodes[i], nodes[k]);
+      const flat = distanceKm(nodes[i], nodes[k]);
+      if (flat > hop) continue;
+      const d = known[hopKey(id(i), id(k))] ?? flat * ROAD;
       const max = i === 0 ? (k === end ? rangeKm(o.startSoC - o.targetArrivalSoC) : first) : k === end ? lastHop : hop;
       if (d > max) continue;
-      const charging = k === end ? 0 : 8 + ((d * ROAD * kWhPerKm) / Math.min(list[k - 1].kw, o.vehicle.maxChargeKW * 0.7)) * 60;
-      const c = cost[i] + ((d * ROAD) / 100) * 60 + charging;
+      const charging = k === end ? 0 : 8 + ((d * kWhPerKm) / Math.min(list[k - 1].kw, o.vehicle.maxChargeKW * 0.7)) * 60;
+      const c = cost[i] + (d / 100) * 60 + charging;
       if (c < cost[k]) { cost[k] = c; prev[k] = i; }
     }
   }
@@ -235,5 +239,8 @@ export function chargerChain(from: LatLon, to: LatLon, stations: Station[], o: T
   for (let k = prev[end]; k > 0; k = prev[k]) chain.unshift(list[k - 1]);
   return chain;
 }
+
+/** Names a hop between two chargers by id. The start is 0 and the end is -1. */
+export const hopKey = (a: number, b: number) => `${a}>${b}`;
 
 export { isTeslaSite, totalKm };

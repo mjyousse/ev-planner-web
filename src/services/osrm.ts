@@ -59,23 +59,30 @@ export function decodePolyline6(s: string): [number, number][] {
 
 export function parseValhalla(j: any): Leg[][] {
   const legs = j?.trip?.legs;
-  if (!legs) return [];
-  return [legs.map((l: any): Leg => {
-    const coords = decodePolyline6(l.shape);
-    const limits = new Array(Math.max(coords.length - 1, 0)).fill(80);
-    const left: Left = { tolls: 0, highways: 0, ferries: 0 };
-    let longest = 0, road = '';
-    for (const m of l.maneuvers ?? []) {
-      const kmh = m.time > 0 ? (m.length / m.time) * 3600 : 50;
-      for (let k = m.begin_shape_index; k < m.end_shape_index; k++) limits[k] = Math.min(Math.max(kmh / 0.95, 25), 137);
-      if (m.length > longest) { longest = m.length; road = roadName(m.street_names?.at(-1) ?? road); }
-      if (m.toll) left.tolls += m.length;
-      if (m.highway) left.highways += m.length;
-      if (m.type === FERRY) left.ferries += m.length;
-    }
-    return { coords, km: l.summary.length, seconds: l.summary.time, limits, road, left };
-  })];
+  return legs ? [legs.map((l: any) => valhallaLeg(l))] : [];
 }
+
+/** One leg of Valhalla's answer, or only its first part when `until` names the point of the shape to stop at. */
+function valhallaLeg(l: any, until = Infinity): Leg {
+  const all = decodePolyline6(l.shape), coords = until < all.length - 1 ? all.slice(0, until + 1) : all, last = coords.length - 1;
+  const limits = new Array(Math.max(last, 0)).fill(80);
+  const left: Left = { tolls: 0, highways: 0, ferries: 0 };
+  let longest = 0, road = '', km = 0, seconds = 0;
+  for (const m of l.maneuvers ?? []) {
+    const kmh = m.time > 0 ? (m.length / m.time) * 3600 : 50, from = m.begin_shape_index, to = Math.min(m.end_shape_index, last);
+    if (from > last) break;
+    const share = to < m.end_shape_index ? lengthOf(all, from, to) / Math.max(lengthOf(all, from, m.end_shape_index), 1e-6) : 1, long = m.length * share;
+    for (let k = from; k < to; k++) limits[k] = Math.min(Math.max(kmh / 0.95, 25), 137);
+    km += long; seconds += (m.time ?? 0) * share;
+    if (long > longest) { longest = long; road = roadName(m.street_names?.at(-1) ?? road); }
+    if (m.toll) left.tolls += long;
+    if (m.highway) left.highways += long;
+    if (m.type === FERRY) left.ferries += long;
+  }
+  return { coords, km: coords === all ? l.summary.length : km, seconds: coords === all ? l.summary.time : seconds, limits, road, left };
+}
+const lengthOf = (c: [number, number][], a: number, b: number) => { let km = 0; for (let i = a + 1; i <= b; i++) km += fastDistanceKm(c[i - 1][1], c[i - 1][0], c[i][1], c[i][0]); return km; };
+
 /** Valhalla's number for boarding a ferry. */
 const FERRY = 28;
 
@@ -108,23 +115,136 @@ async function get(url: string, signal?: AbortSignal) {
 
 export async function osrmRoute(points: LatLon[], o: { avoid: Avoid; alternatives: boolean; quick: boolean; signal?: AbortSignal }): Promise<Leg[][]> {
   // OSRM's public server can't avoid roads, so those trips go to Valhalla, which can.
-  if (o.avoid.tolls || o.avoid.highways || o.avoid.ferries) {
-    // A preference alone still uses tolls when they save enough time: New York to Philadelphia kept 38 miles of them.
-    const ask = async (strict: boolean) => {
-      const no = (k: string, on: boolean) => (on ? { [`use_${k === 'ferries' ? 'ferry' : k}`]: 0, ...(strict ? { [`exclude_${k}`]: true } : {}) } : {});
-      const auto = { ...no('tolls', o.avoid.tolls), ...no('highways', o.avoid.highways), ...no('ferries', o.avoid.ferries) };
-      // Refusing highways and also disliking them sends it down lanes, so the strict one only refuses.
-      if (strict) delete (auto as any).use_highways;
-      const q = { locations: points.map((p) => ({ lat: +p.lat.toFixed(5), lon: +p.lon.toFixed(5), type: 'break' })), costing: 'auto', units: 'kilometers', costing_options: { auto } };
-      return get(VALHALLA + encodeURIComponent(JSON.stringify(q)), o.signal);
-    };
-    // While something is dragged one answer is enough.
-    const [r, s] = await Promise.all([ask(true), o.quick ? undefined : ask(false)].map((p) => Promise.resolve(p).catch((e) => { if (o.signal?.aborted) throw e; return undefined; })));
-    const [strict] = r?.ok ? parseValhalla(r.json) : [], [soft] = s?.ok ? parseValhalla(s.json) : [];
-    const found = pickAvoiding(soft, strict, o.avoid);
-    if (found.length) return o.alternatives && points.length === 2 ? found : found.slice(0, 1);
-    throw new RouteError((r ?? s)?.json?.error ? `The road service said: ${(r ?? s)!.json.error}` : 'The road service that avoids tolls and highways didn’t answer. Try again in a minute.');
+  const picky = o.avoid.tolls || o.avoid.highways || o.avoid.ferries;
+  // A long trip takes several questions to avoid roads, too slow to follow a drag, so the held road is the plain one.
+  if (picky && !(o.quick && tooFar(points))) {
+    try { return await avoiding(points, o); }
+    catch (e) {
+      if (o.signal?.aborted) throw e;
+      // A trip on the usual road, saying so, beats no trip.
+      const why = e instanceof Refused ? 'refused' : 'silent';
+      return (await plainRoute(points, { ...o, alternatives: false })).map((legs) => legs.map((l) => ({ ...l, plain: why })));
+    }
   }
+  return plainRoute(points, o);
+}
+
+type RouteAsk = { avoid: Avoid; alternatives: boolean; quick: boolean; signal?: AbortSignal };
+/** Valhalla answered, and the answer is that it can't. */
+class Refused extends Error {}
+type Spot = LatLon & { heading?: number };
+
+/** Its public server takes up to 1,500 km in a straight line from place to place, and 20 places. This keeps under both. */
+const REACH_KM = 1400, PLACES = 18;
+const flat = (a: LatLon, b: LatLon) => fastDistanceKm(a.lat, a.lon, b.lat, b.lon);
+const tooFar = (p: LatLon[]) => p.length > PLACES || p.slice(1).reduce((s, x, i) => s + flat(p[i], x), 0) > REACH_KM;
+
+async function avoiding(points: LatLon[], o: RouteAsk): Promise<Leg[][]> {
+  if (points.length === 2 && !tooFar(points)) {
+    const found = (await askAvoiding(points, o)).map((x) => parseValhalla(x)[0]);
+    return o.alternatives ? found : found.slice(0, 1);
+  }
+  const jobs: Promise<Leg[]>[] = [];
+  for (let i = 0; i < points.length - 1;) {
+    let j = i + 1;
+    while (j + 1 < points.length && !tooFar(points.slice(i, j + 2))) j++;
+    const some = points.slice(i, j + 1);
+    jobs.push(tooFar(some) ? farAvoiding(some[0], some[1], o).then((l) => [l]) : askAvoiding(some, o).then((x) => oneByOne(some, o, parseValhalla(x[0])[0]), (e) => { if (e instanceof Refused) return oneByOne(some, o); throw e; }));
+    i = j;
+  }
+  return [(await Promise.all(jobs)).flat()];
+}
+
+/**
+ * One place that can't be reached this way, like a plaza on a turnpike, shouldn't cost the rest of the trip. Asks again
+ * for each stretch by itself, or only for the ones in `have` that still hold what's to be avoided.
+ */
+const oneByOne = async (points: LatLon[], o: RouteAsk, have?: Leg[]) => (await Promise.all(points.slice(1).map(async (b, i): Promise<Leg[]> => {
+  if (have && (points.length < 3 || o.quick || leftOver([have[i]], o.avoid) < 3)) return [have[i]];
+  try { return parseValhalla((await askAvoiding([points[i], b], o))[0])[0]; }
+  catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    return (await plainRoute([points[i], b], { ...o, alternatives: false }))[0].map((l) => ({ ...l, plain: 'refused' }));
+  }
+}))).flat();
+
+/** Valhalla's own answers, best first. */
+async function askAvoiding(points: Spot[], o: RouteAsk): Promise<any[]> {
+  // A preference alone still uses tolls when they save enough time: New York to Philadelphia kept 38 miles of them.
+  const ask = async (strict: boolean) => {
+    const no = (k: string, on: boolean) => (on ? { [`use_${k === 'ferries' ? 'ferry' : k}`]: 0, ...(strict ? { [`exclude_${k}`]: true } : {}) } : {});
+    const auto = { ...no('tolls', o.avoid.tolls), ...no('highways', o.avoid.highways), ...no('ferries', o.avoid.ferries) };
+    // Refusing highways and also disliking them sends it down lanes, so the strict one only refuses.
+    if (strict) delete (auto as any).use_highways;
+    const q = { locations: points.map((p) => ({ lat: +p.lat.toFixed(5), lon: +p.lon.toFixed(5), type: 'break', ...(p.heading === undefined ? {} : { heading: p.heading, heading_tolerance: 40 }) })), costing: 'auto', units: 'kilometers', costing_options: { auto } };
+    const url = VALHALLA + encodeURIComponent(JSON.stringify(q));
+    for (let go = 0; ; go++) {
+      try {
+        const r = await get(url, o.signal);
+        if (r.ok && r.json?.trip) return r.json;
+        if (r.json?.error_code) throw new Refused(String(r.json.error));
+        throw new Error('busy');
+      } catch (e) {
+        // Busy or cut off, which a second try often gets past.
+        if (o.signal?.aborted || e instanceof Refused || go || o.quick) throw e;
+        await new Promise((ok) => setTimeout(ok, 1500));
+      }
+    }
+  };
+  // While something is dragged one answer is enough.
+  const got = await Promise.allSettled([ask(true), ...(o.quick ? [] : [ask(false)])]);
+  o.signal?.throwIfAborted();
+  const [strict, soft] = got.map((g) => (g.status === 'fulfilled' ? { json: g.value, legs: parseValhalla(g.value)[0] } : undefined));
+  if (!strict && !soft) throw (got.find((g) => g.status === 'rejected' && !(g.reason instanceof Refused)) as PromiseRejectedResult ?? got[0]).reason;
+  return pickAvoiding(soft?.legs, strict?.legs, o.avoid).map((l) => (l === strict?.legs ? strict : soft)!.json);
+}
+
+/**
+ * Two places farther apart than the server allows. It aims at a point on the usual road as far ahead as it may, keeps
+ * the answer except its last few hours, and goes on from there. Cutting early means the point it aimed at never shows,
+ * and since the cut is in the middle of a road that already avoids tolls, the pieces join without a turn.
+ */
+async function farAvoiding(a: LatLon, b: LatLon, o: RouteAsk): Promise<Leg> {
+  const usual = (await plainRoute([a, b], { ...o, alternatives: false, quick: true }))[0][0].coords;
+  const parts: Leg[] = [];
+  let from: Spot = a;
+  for (let n = 0; n < 8; n++) {
+    if (flat(from, b) <= REACH_KM) return joinParts([...parts, parseValhalla((await askAvoiding([from, b], o))[0])[0][0]]);
+    let k = usual.length - 1;
+    while (k > 0 && fastDistanceKm(from.lat, from.lon, usual[k][1], usual[k][0]) > REACH_KM) k--;
+    const l = (await askAvoiding([from, { lat: usual[k][1], lon: usual[k][0] }], o))[0].trip.legs[0], end = cutAt(l), part = valhallaLeg(l, end);
+    const [x, y] = [part.coords.at(-2)!, part.coords.at(-1)!];
+    parts.push(part);
+    from = { lat: y[1], lon: y[0], heading: heading(x, y) };
+  }
+  throw new Error('far');
+}
+
+/** Where to stop following a road that was only aimed at a point: the middle of its longest free stretch, 120 to 500 km short of the end. */
+export function cutAt(l: any): number {
+  const c = decodePolyline6(l.shape), at = [0];
+  for (let i = 1; i < c.length; i++) at.push(at[i - 1] + fastDistanceKm(c[i - 1][1], c[i - 1][0], c[i][1], c[i][0]));
+  const total = at.at(-1)!, lo = Math.max(total - 500, total / 2), hi = total - 120, first = (km: number) => { const i = at.findIndex((x) => x >= km); return Math.min(Math.max(i, 1), c.length - 2); };
+  let best = 0, spot = (lo + hi) / 2;
+  for (const m of l.maneuvers ?? []) {
+    if (m.toll || m.type === FERRY) continue;
+    const p = Math.max(at[m.begin_shape_index], lo), q = Math.min(at[Math.min(m.end_shape_index, c.length - 1)], hi);
+    if (q - p > best) { best = q - p; spot = (p + q) / 2; }
+  }
+  return first(spot);
+}
+
+const heading = ([x1, y1]: [number, number], [x2, y2]: [number, number]) => (Math.round((Math.atan2((x2 - x1) * Math.cos((y1 * Math.PI) / 180), y2 - y1) * 180) / Math.PI) + 360) % 360;
+
+export function joinParts(parts: Leg[]): Leg {
+  const sum = (f: (l: Leg) => number) => parts.reduce((s, l) => s + f(l), 0);
+  return {
+    coords: parts.flatMap((l, i) => (i ? l.coords.slice(1) : l.coords)), limits: parts.flatMap((l) => l.limits!), km: sum((l) => l.km), seconds: sum((l) => l.seconds),
+    road: parts.reduce((x, l) => (l.km > x.km ? l : x)).road, left: { tolls: sum((l) => l.left!.tolls), highways: sum((l) => l.left!.highways), ferries: sum((l) => l.left!.ferries) },
+  };
+}
+
+async function plainRoute(points: LatLon[], o: RouteAsk): Promise<Leg[][]> {
   const path = points.map(at).join(';');
   const alt = o.alternatives && points.length === 2 ? '&alternatives=2' : '';
   const query = o.quick ? '?overview=full&geometries=polyline6' : `?overview=full&geometries=polyline6&annotations=speed${alt}&steps=${points.length === 2 ? 'true' : 'false'}`;
@@ -147,7 +267,7 @@ export async function osrmRoute(points: LatLon[], o: { avoid: Avoid; alternative
  * hundred miles with ten of them tolled. Its server takes ten points and 200 km at a time.
  */
 export async function tollRoads(coords: [number, number][], signal?: AbortSignal): Promise<TollRoad[]> {
-  const pieces = Math.min(Math.max(1, Math.ceil(coords.length / 9000)), 5);
+  const pieces = Math.min(Math.max(1, Math.ceil(coords.length / 9000), Math.ceil(lengthOf(coords, 0, coords.length - 1) / 1200)), 8);
   const maybe: [number, number][] = [];
   for (let n = 0; n < pieces; n++) {
     const a = Math.round((n * (coords.length - 1)) / pieces), b = Math.round(((n + 1) * (coords.length - 1)) / pieces);

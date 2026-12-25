@@ -176,7 +176,7 @@ export class App {
         const e = road.tollCost, t = this.tolled, tag = this.settings.tollTag;
         const list = e?.parts.filter((p, k) => !k || p.cost >= 0.5).slice(0, 4).map((p) => `${esc(p.name)} ${about(p.cost)}`).join(', ');
         const cost = e && e.total >= 0.5 ? `About ${about(e.total)} in tolls ${tag ? 'with a toll tag' : 'billed by mail'}: ${list}${e.parts.length > 4 ? ' and more' : ''}. It’s an estimate from published rates${e.rough ? ', and part of it uses a typical rate' : ''}.` : `${far(km)} of toll road: ${road.tolls!.slice(0, 3).map((x) => esc(x.name)).join(', ')}.`;
-        const round = a.tolls ? (other ? ' That’s the least without a long way around. The longer road above has none.' : ' Skipping it too would be a very long way around.')
+        const round = road.plain ? '' : a.tolls ? (other ? ' That’s the least without a long way around. The longer road above has none.' : ' Skipping it too would be a very long way around.')
           : t === 'none' ? ' There’s no way around it.' : t ? ` Avoiding ${t.left > 0.3 ? 'most of it' : 'it'} ${t.minutes > 1 ? `adds ${duration(t.minutes)}` : 'takes about as long'}${Math.abs(t.cost) > 0.5 ? ` and ${t.cost > 0 ? 'costs' : 'saves'} about ${about(Math.abs(t.cost))}` : ''}.` : '';
         say.push(`<p class="hint toll"><i></i><span>${cost}${round}</span></p>`);
       } else if (road.tolls) say.push('<p class="hint plain">No toll roads on this one.</p>');
@@ -295,7 +295,7 @@ export class App {
     if (!road.tolls?.length || s.avoid.tolls || road.tolls.reduce((a, t) => a + t.km, 0) < 0.3) { show(); return; }
     try {
       const other = await this.session.plan({ ...this.trip, road: -1 }, { ...s, avoid: { ...s.avoid, tolls: true } }, { signal });
-      if (gone()) return;
+      if (gone() || other.roads[other.road].plain) return;
       const a = planOf(road, this.trip.mode), r = other.roads[other.road], b = planOf(r, this.trip.mode);
       const left = (await this.session.tolls(r, s.tollTag, signal))?.reduce((x, t) => x + t.km, 0) ?? 0, had = road.tolls.reduce((x, t) => x + t.km, 0);
       this.tolled = left > had * 0.8 ? 'none' : { left, minutes: b.totalMinutes - a.totalMinutes, km: r.km - road.km, cost: b.totalCost + tollOf(r) - a.totalCost - tollOf(road) };

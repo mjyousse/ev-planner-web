@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1 (2026-12-25)
+
+**Avoid tolls, highways and ferries**
+- Fixed an error on long trips. The free service that finds these roads refuses anything over about 930 miles in a straight line, so Austin to Chicago or New York failed. Longer trips are now worked out in pieces and joined.
+- Trips with many stops no longer run into the service's limit on places.
+- When the service is busy it tries again, and if it still can't answer you get the usual road with a note instead of an error.
+- When one part of a trip has no road without tolls, only that part uses the usual road, and it says so.
+- Toll lookup on very long trips no longer runs past the same limit.
+
+**Long trips**
+- Coast to coast trips no longer stop with "chargers are too far apart" when there is a way. It now learns the real road miles between chargers and looks again, leaving more battery for hills and cold.
+
 ## 0.8.0 (2026-12-25)
 
 **Addresses**

@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { distanceKm } from '../src/engine/geo';
 import { appleLink, googleLinks, type NavStop } from '../src/links';
 import { houseNumber, mergePlaces, missed, parseCensus, parsePhoton, parseStreets, tileSpot } from '../src/services/live';
-import { decodePolyline6, leftOver, mergeTolls, parseOsrm, parseTolls, parseValhalla, pickAvoiding, roadName } from '../src/services/osrm';
+import { decodePolyline6, leftOver, mergeTolls, osrmRoute, parseOsrm, parseTolls, parseValhalla, pickAvoiding, roadName } from '../src/services/osrm';
 import { statesAlong } from '../src/services/feed';
 import type { Leg } from '../src/services/net';
 import { estimateTolls } from '../src/engine/tolls';
@@ -95,6 +96,67 @@ describe('avoiding tolls, highways and ferries', () => {
     const [[l]] = parseValhalla({ trip: { legs: [{ shape: '_c`|@_c`|@_ibE_ibE_ibE_ibE', summary: { length: 12, time: 600 }, maneuvers: [{ length: 5, time: 200, begin_shape_index: 0, end_shape_index: 1, toll: true, highway: true }, { length: 7, time: 400, type: 28, begin_shape_index: 1, end_shape_index: 2 }] }] } });
     expect(l.left).toEqual({ tolls: 5, highways: 5, ferries: 7 });
   });
+});
+
+describe('avoiding tolls on long trips', () => {
+  type P = { lat: number; lon: number; heading?: number };
+  const encode = (c: [number, number][]) => { let out = '', a = 0, b = 0; const put = (v: number) => { let n = v < 0 ? ~(v << 1) : v << 1; while (n >= 32) { out += String.fromCharCode((32 | (n & 31)) + 63); n >>= 5; } out += String.fromCharCode(n + 63); }; for (const [lon, lat] of c) { const y = Math.round(lat * 1e6), x = Math.round(lon * 1e6); put(y - a); put(x - b); a = y; b = x; } return out; };
+  const line = (a: P, b: P) => Array.from({ length: 201 }, (_, i) => [a.lon + ((b.lon - a.lon) * i) / 200, a.lat + ((b.lat - a.lat) * i) / 200] as [number, number]);
+  const reply = (j: any, status = 200) => ({ ok: status === 200, status, json: async () => j }) as Response;
+  /** Straight roads, with the public server's own limits. */
+  const world = (valhalla?: (q: any) => Response | undefined) => {
+    const asked: any[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('osrm') || url.includes('routed-car')) {
+        const p = /driving\/([^?]+)/.exec(url)![1].split(';').map((x) => { const [lon, lat] = x.split(',').map(Number); return { lat, lon }; });
+        const c = p.slice(1).flatMap((b, i) => line(p[i], b).slice(i ? 1 : 0));
+        return reply({ code: 'Ok', waypoints: p.map((x) => ({ location: [x.lon, x.lat] })), routes: [{ geometry: encode(c), legs: p.slice(1).map((b, i) => ({ distance: distanceKm(p[i], b) * 1000, duration: 3600, summary: 'I 10' })) }] });
+      }
+      const q = JSON.parse(decodeURIComponent(url.split('json=')[1])), p: P[] = q.locations;
+      asked.push(q);
+      const own = valhalla?.(q);
+      if (own) return own;
+      if (p.slice(1).reduce((s, b, i) => s + distanceKm(p[i], b), 0) > 1500) return reply({ error_code: 154, error: 'Path distance exceeds the max distance limit: 1500000 meters' }, 400);
+      if (p.length > 20) return reply({ error_code: 150, error: 'Exceeded max locations' }, 400);
+      return reply({ trip: { legs: p.slice(1).map((b, i) => { const km = distanceKm(p[i], b); return { shape: encode(line(p[i], b)), summary: { length: km, time: km * 36 }, maneuvers: [{ length: km, time: km * 36, begin_shape_index: 0, end_shape_index: 200, highway: true, street_names: ['I 10'] }] }; }) } });
+    });
+    return asked;
+  };
+  const go = async (points: P[], quick = false) => { vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] }); const r = osrmRoute(points, { avoid: { tolls: true, highways: false, ferries: false }, alternatives: true, quick }); const safe = r.catch((e) => e); await vi.advanceTimersByTimeAsync(60_000); return (await safe) as Leg[][]; };
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  const austin = { lat: 30.27, lon: -97.74 }, york = { lat: 40.71, lon: -74.01 }, la = { lat: 34.05, lon: -118.24 }, dallas = { lat: 32.78, lon: -96.8 };
+
+  it('works out a road longer than the service allows, in pieces that join up', async () => {
+    const asked = world(), [[l], ...more] = await go([la, york]);
+    expect(more).toEqual([]);
+    expect(l.plain).toBeUndefined();
+    expect(l.km / distanceKm(la, york)).toBeCloseTo(1, 1);
+    expect(l.seconds).toBeCloseTo(l.km * 36, -2);
+    expect(l.limits!.length).toBe(l.coords.length - 1);
+    expect(l.coords[0][0]).toBeCloseTo(la.lon, 3); expect(l.coords.at(-1)![0]).toBeCloseTo(york.lon, 3);
+    // Always eastward: no piece doubles back over the last one.
+    expect(l.coords.every((c, i) => !i || c[0] > l.coords[i - 1][0])).toBe(true);
+    expect(asked.at(-1).locations[0].heading).toBeGreaterThan(40);
+  });
+  it('keeps one leg per place when a long trip has stops', async () => {
+    world();
+    const [legs] = await go([la, austin, dallas, york, dallas]);
+    expect(legs.map((l) => Math.round(l.coords.at(-1)![0]))).toEqual([-98, -97, -74, -97]);
+  });
+  it('splits a trip with more places than the service takes', async () => {
+    world();
+    const many = Array.from({ length: 30 }, (_, i) => ({ lat: 30 + i * 0.1, lon: -97 }));
+    expect((await go(many))[0]).toHaveLength(29);
+  });
+  it('gives the usual road and says so when the service is down', async () => { world(() => reply(undefined, 503)); expect((await go([austin, dallas]))[0][0].plain).toBe('silent'); });
+  it('gives the usual road when there is no road without tolls', async () => { world(() => reply({ error_code: 442, error: 'No path could be found for input' }, 400)); expect((await go([austin, dallas]))[0][0].plain).toBe('refused'); });
+  it('uses the usual road only for the part that has no other', async () => {
+    const plaza = { lat: 31.5, lon: -97.2 };
+    world((q) => (q.locations.some((p: P) => p.lat === 31.5) && q.locations.some((p: P) => p.lat === 32.78) ? reply({ error_code: 442, error: 'No path could be found for input' }, 400) : undefined));
+    expect((await go([austin, plaza, dallas, york]))[0].map((l) => l.plain)).toEqual([undefined, 'refused', undefined]);
+  });
+  it('tries once more when the service is busy', async () => { let n = 0; world(() => (n++ < 2 ? reply(undefined, 429) : undefined)); expect((await go([austin, dallas]))[0][0].plain).toBeUndefined(); });
+  it('follows a drag on the usual road when the trip is too long to ask about each time', async () => { const asked = world(); await go([la, york], true); expect(asked).toEqual([]); });
 });
 
 describe('toll estimates', () => {
