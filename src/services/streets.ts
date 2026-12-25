@@ -102,7 +102,10 @@ export class StreetNames {
   private async around(p: LatLon, km: number): Promise<Street[]> {
     const h = km / 111, w = h / Math.cos((p.lat * Math.PI) / 180), asks: Promise<Street[]>[] = [];
     for (let r = Math.floor((p.lat - h) * 4); r <= Math.floor((p.lat + h) * 4); r++) for (let c = Math.floor((p.lon - w) * 4); c <= Math.floor((p.lon + w) * 4); c++) asks.push(this.square(r, c));
-    return (await Promise.all(asks)).flat();
+    // One square that won't load shouldn't hide what the others have.
+    const got = await Promise.allSettled(asks), good = got.flatMap((g) => (g.status === 'fulfilled' ? [g.value] : []));
+    if (!good.length) throw new Error('streets');
+    return good.flat();
   }
 
   private label(number: string, s: Street, at: LatLon): Place {
@@ -122,7 +125,7 @@ export class StreetNames {
   }
 
   private async within(km: number, number: string, house: number, said: string[], where: (LatLon & { town?: string; state?: string })[]): Promise<Found[]> {
-    const spots = where.slice(0, 4), loaded = await Promise.all(spots.map((p) => this.around(p, km)));
+    const spots = where.slice(0, 4), loaded = await Promise.all(spots.map((p) => this.around(p, km).catch(() => [] as Street[])));
     const all = [...new Set(loaded.flatMap((l, i) => l.filter((s) => !spots[i].state || s.state === spots[i].state)))];
     const far = (at: LatLon) => Math.min(...spots.map((p, i) => fastDistanceKm(p.lat, p.lon, at.lat, at.lon) + i * 15));
     for (const loose of [false, true]) {

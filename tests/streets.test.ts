@@ -52,6 +52,11 @@ describe('official street names', () => {
     expect((await names.find('15', 'quill', [here]))[0].place.detail).toBe('Nearville, TX');
   });
 
+  it('still finds a house when part of the list won’t load', async () => {
+    const patchy = new StreetNames(async (r, c) => { if (r === 121 && c === -390) return list; throw new Error('503'); });
+    expect((await patchy.find('7721', 'marl', [{ lat: 41, lon: -87 }, here]))[0].place.name).toBe('7721 Marlow Street');
+  });
+
   it('puts a wrong street type right', async () => {
     const at = { lat: 30.3505, lon: -97.4001 };
     expect(await names.check({ name: '7713 Marlow Road', detail: 'Pretend, TX 78000', ...at })).toMatchObject({ name: '7713 Marlow Street', detail: 'Pretend, TX 78000' });
