@@ -17,9 +17,9 @@ const box = document.createElement('p');
 box.textContent = 'Loading highways and chargers';
 box.style.cssText = 'font:16px system-ui;padding:40px';
 document.body.append(box);
-Promise.all([get('roads'), get('stations'), get('cities'), get('land')]).then(([roads, stations, cities, land]) => {
+Promise.all([get('roads'), get('stations'), get('cities'), get('land'), get('towns')]).then(([roads, stations, cities, land, towns]) => {
   box.remove();
-  const services = offlineServices(roads, cities);
+  const services = offlineServices(roads, towns);
   const lines = services.lines();
   start({
     services, feed: offlineFeed(stations.stations ?? stations, stations.generatedAt ?? new Date().toISOString()), mapStyle: (dark) => offlineStyle(dark, land, lines), shareable: false, example: ['Los Angeles', 'Santa Fe'],

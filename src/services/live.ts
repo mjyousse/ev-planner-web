@@ -1,5 +1,7 @@
-import type { LatLon } from '../engine/geo';
-import type { HourlyWeather, Place, Services } from './net';
+import { distanceKm, type LatLon } from '../engine/geo';
+import { STATES } from './states';
+import { liveTowns, townPlace, type TownList } from './towns';
+import { Turnstile, type HourlyWeather, type Place, type Services } from './net';
 import { osrmRoute, tollRoads } from './osrm';
 
 const PHOTON = 'https://photon.komoot.io/';
@@ -17,6 +19,140 @@ export function parsePhoton(j: any, q = ''): Place[] {
     out.push({ name, detail, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] });
   }
   return out.filter((p, i) => out.findIndex((q) => q.name === p.name && q.detail === p.detail) === i).slice(0, 7);
+}
+
+/** Roughly the United States, Alaska and Hawaii included. The charger list stops at the border. */
+const US = '-170,18,-66,72';
+/** Photon turns people away for a while when they type fast, so it's asked rarely and left alone after a refusal. */
+const pace = new Turnstile(700);
+let resting = 0;
+async function photon(q: string, near: LatLon | undefined, signal: AbortSignal, more = ''): Promise<any> {
+  if (Date.now() < resting) throw new Error('resting');
+  const p = new URLSearchParams({ q, limit: '10', lang: 'en', bbox: US });
+  if (near) { p.set('lat', near.lat.toFixed(2)); p.set('lon', near.lon.toFixed(2)); }
+  await pace.pass(signal);
+  try {
+    const r = await fetch(`${PHOTON}api/?${p}${more}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+    if (!r.ok) throw new Error(String(r.status));
+    const j = await r.json(), home = (j.features ?? []).filter((f: any) => f.properties?.countrycode === 'US');
+    return home.length ? { ...j, features: home } : j;
+  } catch (e) { if (!signal.aborted) resting = Date.now() + 30_000; throw e; }
+}
+
+/** OpenStreetMap's own search. Its rules forbid asking on every letter, so it only runs when Enter is pressed. */
+async function nominatim(q: string, signal: AbortSignal): Promise<Place[]> {
+  const p = new URLSearchParams({ q, format: 'jsonv2', addressdetails: '1', limit: '6', countrycodes: 'us' });
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?${p}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+  return r.ok ? parseNominatim(await r.json()) : [];
+}
+export function parseNominatim(j: any): Place[] {
+  return (Array.isArray(j) ? j : []).map((x: any): Place => {
+    const a = x.address ?? {}, street = [a.house_number, a.road].filter(Boolean).join(' '), town = a.city ?? a.town ?? a.village ?? a.hamlet ?? a.county ?? '';
+    const name = x.name || street || town || String(x.display_name ?? '').split(',')[0];
+    return { name, detail: [...new Set([street, town, [a.state, a.postcode].filter(Boolean).join(' ')].filter((v) => v && v !== name))].join(', '), lat: +x.lat, lon: +x.lon };
+  }).filter((p) => p.name && Number.isFinite(p.lat));
+}
+
+/** "1100 congress ave, austin" starts with a house number. "7 Eleven" and "4th Street" don't. */
+export const houseNumber = (q: string) => /^\s*(\d+[a-z]?(?:-\d+)?)\s+(?!eleven\b|flags\b)(\S.*)$/i.exec(q)?.slice(1) as [string, string] | undefined;
+
+/**
+ * Finds towns, street addresses and businesses. Towns come from a list on the site, so they show at once. House numbers
+ * come from the Census Bureau, which has the number range of nearly every block in the country. Everything else comes
+ * from the open map, which is missing many house numbers.
+ */
+async function findPlaces(q: string, near: LatLon | undefined, signal: AbortSignal, final = false): Promise<Place[]> {
+  const quiet = <T>(p: Promise<T>, none: T) => p.catch(() => { signal.throwIfAborted(); return none; });
+  const towns = await quiet(liveTowns() as Promise<TownList | undefined>, undefined);
+  const last = async (some: Place[]) => (some.length || !(final || /^\s*\d{5}\s*$/.test(q)) ? some : quiet(nominatim(q, signal), []));
+  const house = houseNumber(q);
+  if (!house) {
+    const own = (towns?.find(q, near, 5) ?? []).map(townPlace);
+    // Two or three towns fit, so there's no need to ask anyone else until more is typed.
+    const mapped = q.length < 4 || (own.length > 2 && !final) ? [] : await quiet(photon(q, near, signal).then((j) => parsePhoton(j, q)), []);
+    const best = mapped.filter((p) => missed(q, p) === 0);
+    return last(mergePlaces([...own, ...best, ...mapped]).slice(0, 7));
+  }
+  const [number, rest] = house, end = towns?.endOf(q);
+  const tries = end ? [q, ...end.towns.map((t) => `${end.street}, ${t[0]}, ${t[1]}`)] : [q, ...(near && towns ? towns.around(near) : []).map((t) => `${q}, ${t[0]}, ${t[1]}`)];
+  const got = (await Promise.all([...new Set(tries)].map((t) => quiet(censusFind(t, signal), [])))).flat();
+  const away = (p: Place) => (near ? distanceKm(near, p) : 0);
+  const sorted = (list: Place[]) => mergePlaces(list.map((p) => ({ p, m: missed(rest, p), d: away(p) })).sort((a, b) => a.m - b.m || a.d - b.d).map((x) => x.p));
+  if (got.length) return sorted(got).slice(0, 7);
+  const streets = await quiet(photon(end ? `${end.street.replace(/^\s*\S+\s+/, '')} ${end.towns[0][0]}` : rest, near, signal, '&layer=street').then(parseStreets), []);
+  const guessed = (await Promise.all(streets.slice(0, 3).map((s) => quiet(censusFind(`${number} ${s.street}, ${s.city}, ${s.state} ${s.zip}`, signal), [])))).flat();
+  if (guessed.length) return sorted(guessed).slice(0, 7);
+  if (final) { const found = await quiet(nominatim(q, signal), []); if (found.length) return found; }
+  const loose = streets.slice(0, 4).map((s): Place => ({ name: s.street, detail: `${s.city}, ${s.state}. Couldn’t find number ${number}, so this is the street`, lat: s.lat, lon: s.lon }));
+  return mergePlaces([...loose, ...(end?.towns ?? []).slice(0, 3).map((t) => ({ ...townPlace(t), detail: `${townPlace(t).detail}. Couldn’t find that address, so this is the town` }))]).slice(0, 7);
+}
+
+const SHORT: Record<string, string> = { street: 'st', avenue: 'ave', av: 'ave', boulevard: 'blvd', drive: 'dr', road: 'rd', lane: 'ln', court: 'ct', circle: 'cir', place: 'pl', parkway: 'pkwy', highway: 'hwy', trail: 'trl', terrace: 'ter', north: 'n', south: 's', east: 'e', west: 'w', northwest: 'nw', northeast: 'ne', southwest: 'sw', southeast: 'se' };
+const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => SHORT[w] ?? w);
+/** How many of the typed words a place doesn't have. The last one may be half typed. */
+export function missed(typed: string, p: Place): number {
+  const letters = Object.fromEntries(STATES.map(([k, v]) => [k.toLowerCase(), v.toLowerCase()]));
+  const text = `${p.name}, ${p.detail}`.toLowerCase(), have = [...words(text), ...Object.entries(letters).filter(([k]) => text.includes(k)).map(([, v]) => v), ...Object.entries(letters).filter(([, v]) => words(text).includes(v)).flatMap(([k]) => k.split(' '))];
+  return words(typed).filter((w, i, all) => !have.some((h) => h === w || (i === all.length - 1 && h.startsWith(w)))).length;
+}
+
+interface Street extends LatLon { street: string; city: string; state: string; zip: string }
+export function parseStreets(j: any): Street[] {
+  const out: Street[] = [];
+  for (const f of j?.features ?? []) {
+    const p = f.properties ?? {}, city = p.city ?? p.town ?? p.village ?? p.district ?? p.county ?? '';
+    if (!p.name || !f.geometry || out.some((s) => s.street === p.name && s.city === city)) continue;
+    out.push({ street: p.name, city, state: p.state ?? '', zip: p.postcode ?? '', lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] });
+  }
+  return out;
+}
+
+/** Drops the same address said twice, a few doors apart. */
+export const mergePlaces = (list: Place[]) => list.filter((p, i) => list.findIndex((o) => Math.abs(o.lat - p.lat) < 0.002 && Math.abs(o.lon - p.lon) < 0.002) === i);
+
+const CENSUS = 'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=jsonp&address=';
+const asked = new Map<string, Promise<Place[]>>();
+async function censusFind(q: string, signal: AbortSignal): Promise<Place[]> {
+  const key = q.trim().toLowerCase();
+  // It needs a number, a street and a town or ZIP.
+  if (key.split(/[\s,]+/).length < 4) return [];
+  let p = asked.get(key);
+  if (!p) { p = walled(CENSUS + encodeURIComponent(q.trim())).then(parseCensus); asked.set(key, p); p.catch(() => asked.delete(key)); if (asked.size > 200) asked.delete(asked.keys().next().value!); }
+  const got = await p;
+  signal.throwIfAborted();
+  return got;
+}
+
+export function parseCensus(j: any): Place[] {
+  return (j?.result?.addressMatches ?? []).slice(0, 5).map((m: any): Place => {
+    const [street, city = '', state = '', zip = ''] = String(m.matchedAddress).split(',').map((x) => x.trim());
+    return { name: nice(street), detail: `${nice(city)}, ${state} ${zip}`.trim(), lat: +m.coordinates.y, lon: +m.coordinates.x };
+  });
+}
+/** "2ND ST NW" as people write it. */
+const nice = (s: string) => s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(/(\d)(St|Nd|Rd|Th)\b/g, (_, d, x) => d + x.toLowerCase()).replace(/\b(Nw|Ne|Sw|Se|Us|Fm|Rm|Sh|Cr|Ih)\b/g, (x) => x.toUpperCase());
+
+/**
+ * The Census Bureau only answers other sites with a script. It runs inside a sealed frame that can't reach this page,
+ * and only the plain data comes back out.
+ */
+let frame: Promise<HTMLIFrameElement> | undefined, calls = 0;
+function walled(url: string): Promise<any> {
+  frame ??= new Promise((ok) => {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts'); f.hidden = true; f.title = 'Address lookup'; f.setAttribute('aria-hidden', 'true');
+    f.srcdoc = `<script>onmessage=e=>{const{id,url}=e.data,k='c'+id,s=document.createElement('script'),end=v=>{delete window[k];s.remove();parent.postMessage({id,v:v===undefined?null:JSON.stringify(v)},'*')};window[k]=end;s.onerror=()=>end();s.src=url+'&callback='+k;document.head.append(s)}<\/script>`;
+    f.addEventListener('load', () => ok(f), { once: true });
+    document.body.append(f);
+  });
+  return frame.then((f) => new Promise((ok, no) => {
+    const id = ++calls;
+    const done = () => { removeEventListener('message', hear); clearTimeout(late); };
+    const hear = (e: MessageEvent) => { if (e.source !== f.contentWindow || e.data?.id !== id) return; done(); if (typeof e.data.v === 'string') ok(JSON.parse(e.data.v)); else no(new Error('census')); };
+    const late = setTimeout(() => { done(); no(new Error('census')); }, 8000);
+    addEventListener('message', hear);
+    f.contentWindow!.postMessage({ id, url }, '*');
+  }));
 }
 
 const list = (ps: LatLon[], k: 'lat' | 'lon') => ps.map((p) => p[k].toFixed(3)).join(',');
@@ -60,12 +196,7 @@ export const live: Services = {
   route: osrmRoute,
   tolls: tollRoads,
 
-  async search(q, near, signal) {
-    const p = new URLSearchParams({ q, limit: '9', lang: 'en' });
-    if (near) { p.set('lat', near.lat.toFixed(2)); p.set('lon', near.lon.toFixed(2)); }
-    const r = await fetch(`${PHOTON}api/?${p}`, { signal });
-    return r.ok ? parsePhoton(await r.json(), q) : [];
-  },
+  search: findPlaces,
 
   async nameOf(at) {
     try {
@@ -73,6 +204,8 @@ export const live: Services = {
       const p = r.ok ? parsePhoton(await r.json())[0] : undefined;
       if (p) return { ...p, ...at };
     } catch { /* the pin still works without a name */ }
+    const close = await liveTowns().then((l) => l.nearest(at), () => undefined);
+    if (close && close.km < 40) return { name: `Near ${close.t[0]}`, detail: townPlace(close.t).detail, ...at };
     return { name: 'Dropped pin', detail: `${at.lat.toFixed(3)}, ${at.lon.toFixed(3)}`, ...at };
   },
 

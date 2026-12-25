@@ -4,12 +4,12 @@ import type { Plug } from './engine/plugs';
 import { comparePrice, rateText, teslaSiteOpen, type Station } from './engine/pricing';
 import { carCanUse, KM_PER_MILE, planCautions } from './engine/trip';
 import { isTeslaCar } from './engine/vehicles';
-import { clock, distance, dollars, duration, esc, monthDay, pct, weekday } from './format';
+import { about, clock, distance, dollars, duration, esc, monthDay, pct, weekday } from './format';
 import { navStops } from './links';
 import type { FeedSource } from './services/feed';
 import type { Place, Services } from './services/net';
-import { bestRoad, NoWayError, planOf, Session, type Planned } from './session';
-import { addRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
+import { bestRoad, NoWayError, planOf, Session, tollOf, type Planned } from './session';
+import { addRecent, loadRecents, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
 import { timeline, zoneAt, type Block } from './timeline';
 import { editSettings, pickLeave, sendTrip } from './ui/dialogs';
 import { listHTML } from './ui/list';
@@ -56,7 +56,7 @@ export class App {
   private editing?: string;
   private nearby = new Map<number, string[] | 'asking' | 'failed'>();
   private ctl?: AbortController;
-  private tolled?: { minutes: number; km: number; cost: number } | 'none';
+  private tolled?: { left: number; minutes: number; km: number; cost: number } | 'none';
   private fitNext = true;
   private stations: Station[] = [];
   private shown: TripPoint[] = [];
@@ -65,7 +65,7 @@ export class App {
     this.settings = loadSettings();
     const linked = env.shareable ? decodeTrip(location.hash.match(/^#t=([\w-]+)$/)?.[1] ?? '') : undefined;
     this.trip = linked?.trip ?? loadTrip() ?? newTrip();
-    if (linked) { if (linked.vehicleId) this.settings = { ...this.settings, vehicleId: linked.vehicleId }; history.replaceState(null, '', location.pathname + location.search); }
+    if (linked) { this.settings = { ...this.settings, vehicleId: linked.vehicleId ?? this.settings.vehicleId, avoid: linked.avoid ?? this.settings.avoid }; history.replaceState(null, '', location.pathname + location.search); }
     if (this.trip.leaveAt && this.trip.leaveAt < Date.now()) this.trip.leaveAt = null;
     this.session = new Session(env.services, env.feed, env.makeWorker);
     this.session.onStations = () => { clearTimeout(this.dotTimer); this.dotTimer = window.setTimeout(() => void this.dots(), 250); };
@@ -144,10 +144,10 @@ export class App {
       const road = n.p.roads[n.p.road], end = n.blocks.at(-1)!, ms = n.p.leaveAt + end.to * 60_000, zone = zoneAt(road.zones, end.km1);
       const next = new Date(ms).toDateString() !== new Date(n.p.leaveAt).toDateString();
       const base = this.peek && this.planned ? planOf(this.planned.roads[this.planned.road], this.trip.mode) : undefined;
-      const dm = base ? Math.round(n.plan.totalMinutes - base.totalMinutes) : 0, dc = base ? n.plan.totalCost - base.totalCost : 0;
+      const dm = base ? Math.round(n.plan.totalMinutes - base.totalMinutes) : 0, dc = base ? n.plan.totalCost - base.totalCost : 0, toll = this.peek ? 0 : tollOf(road);
       const change = base ? `<p class="delta" role="status">${Math.abs(dm) < 1 && Math.abs(dc) < 0.05 ? 'About the same' : `${dm < 0 ? '−' : '+'}${duration(Math.abs(dm))}, ${dc < 0 ? '−' : '+'}${dollars(Math.abs(dc))}`}</p>` : '';
-      body += `<dl><div><dt>Arrive</dt><dd>${next ? `<small>${weekday(ms, zone)}</small> ` : ''}${clock(ms, zone)}</dd></div><div><dt>Charging</dt><dd>${n.plan.stops.length ? dollars(n.plan.totalCost) : 'None'}</dd></div><div><dt>Battery left</dt><dd>${pct(n.plan.arrivalSoC)}</dd></div></dl>
-        <p class="sum">${duration(n.plan.totalMinutes)}, ${distance(road.km, this.settings.miles)}, ${n.plan.stops.length === 0 ? 'no charging' : n.plan.stops.length === 1 ? '1 charge' : `${n.plan.stops.length} charges`}</p>${change}`;
+      body += `<dl><div><dt>Arrive</dt><dd>${next ? `<small>${weekday(ms, zone)}</small> ` : ''}${clock(ms, zone)}</dd></div><div><dt>${toll >= 0.5 ? 'With tolls' : 'Charging'}</dt><dd>${toll >= 0.5 ? about(n.plan.totalCost + toll) : n.plan.stops.length ? dollars(n.plan.totalCost) : 'None'}</dd></div><div><dt>Battery left</dt><dd>${pct(n.plan.arrivalSoC)}</dd></div></dl>
+        <p class="sum">${duration(n.plan.totalMinutes)}, ${distance(road.km, this.settings.miles)}, ${n.plan.stops.length === 0 ? 'no charging' : n.plan.stops.length === 1 ? '1 charge' : `${n.plan.stops.length} charges`}${toll >= 0.5 ? `. ${dollars(n.plan.totalCost)} charging, about ${about(toll)} tolls` : ''}</p>${change}`;
     }
     if (this.busy && !this.peek) body += `<p class="busy" role="status">${esc(this.busy)}</p>`;
     $('sign').innerHTML = `<button type="button" class="exit" data-act="leave" aria-label="Leave ${leave}. Change the time."><small>LEAVE</small><b>${leave}</b></button><div class="face${pts.length < 2 ? ' blank' : ''}">${body}</div>`;
@@ -157,11 +157,11 @@ export class App {
     const box = $('ways'), s = this.settings;
     if (!n) { box.innerHTML = this.avoidRow(); return; }
     const p = n.p, road = p.roads[p.road], fast = road.fastest, cheap = road.cheapest ?? road.fastest;
-    const tab = (mode: Trip['mode'], name: string, x: TripPlan) => `<button type="button" data-act="mode" data-mode="${mode}" aria-pressed="${this.trip.mode === mode}"><b>${name}</b><span>${dollars(x.totalCost)}, ${duration(x.totalMinutes)}</span></button>`;
+    const tab = (mode: Trip['mode'], name: string, x: TripPlan) => `<button type="button" data-act="mode" data-mode="${mode}" aria-pressed="${this.trip.mode === mode}"><b>${name}</b><span>${tollOf(road) ? about(x.totalCost + tollOf(road)) : dollars(x.totalCost)}, ${duration(x.totalMinutes)}</span></button>`;
     let word = '';
     if (road.cheapest && road.pick) { const m = Math.round(road.pick.extraMinutes); word = `Cheapest saves ${dollars(road.pick.netSavings)}${m > 2 ? ` for ${duration(m)} more` : ''}${road.pick.extraKm > 1.6 ? `, after paying for the extra ${distance(road.pick.extraKm, s.miles)}` : ''}.`; }
     else if (fast.stops.length) word = 'The fastest stops are already about the cheapest.';
-    const roads = p.roads.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${p.roads.map((r, i) => { const x = planOf(r, this.trip.mode), same = p.roads.some((q, k) => k !== i && q.name === r.name); return `<button type="button" data-act="road" data-i="${i}" aria-pressed="${i === p.road}"><b>${esc(shortRoad(r.name) || (i ? `Road ${i + 1}` : 'Direct'))}${same ? `, ${distance(r.km, s.miles)}` : ''}</b><span>${duration(x.totalMinutes)}, ${dollars(x.totalCost)}</span></button>`; }).join('')}</div>` : '';
+    const roads = p.roads.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${p.roads.map((r, i) => { const x = planOf(r, this.trip.mode), same = p.roads.some((q, k) => k !== i && q.name === r.name); return `<button type="button" data-act="road" data-i="${i}" aria-pressed="${i === p.road}"><b>${esc(shortRoad(r.name) || (i ? `Road ${i + 1}` : 'Direct'))}${same ? `, ${distance(r.km, s.miles)}` : ''}</b><span>${duration(x.totalMinutes)}, ${tollOf(r) ? about(x.totalCost + tollOf(r)) : dollars(x.totalCost)}</span></button>`; }).join('')}</div>` : '';
     box.innerHTML = `${fast.stops.length ? `<div class="modes" role="group" aria-label="What matters more">${tab('cheapest', 'Cheapest', cheap)}${tab('fastest', 'Fastest', fast)}</div><p class="hint plain">${word}</p>` : ''}${roads}${this.avoidRow(road)}`;
   }
 
@@ -170,11 +170,21 @@ export class App {
     const chip = (k: keyof typeof a, name: string) => `<button type="button" class="${k}" data-act="avoid" data-k="${k}" aria-pressed="${a[k]}">${a[k] ? 'No ' : ''}${a[k] ? name.toLowerCase() : name}</button>`;
     let word = '';
     if (road && this.planned?.final && !this.peek) {
+      const far = (x: number) => distance(x, this.settings.miles), other = this.planned.roads.some((r) => r !== road && r.left && r.left.tolls < 0.3 && a.tolls);
+      const say: string[] = [];
       if (km > 0.3) {
-        const names = road.tolls!.slice(0, 3).map((t) => esc(t.name)).join(', '), t = this.tolled;
-        word = `<p class="hint toll"><i></i><span>${distance(km, this.settings.miles)} of toll road: ${names}. The toll isn’t in the total. ${t && t !== 'none' ? `Avoiding it ${t.minutes > 1 ? `adds ${duration(t.minutes)}` : 'takes about as long'}${Math.abs(t.cost) > 0.5 ? ` and ${t.cost > 0 ? 'costs' : 'saves'} ${dollars(Math.abs(t.cost))} in charging` : ''}.` : t === 'none' ? 'There’s no way around it.' : ''}</span></p>`;
-      } else if (road.tolls) word = '<p class="hint plain">No toll roads on this one.</p>';
-      else word = '<p class="hint plain">Couldn’t check this road for tolls.</p>';
+        const e = road.tollCost, t = this.tolled, tag = this.settings.tollTag;
+        const list = e?.parts.filter((p, k) => !k || p.cost >= 0.5).slice(0, 4).map((p) => `${esc(p.name)} ${about(p.cost)}`).join(', ');
+        const cost = e && e.total >= 0.5 ? `About ${about(e.total)} in tolls ${tag ? 'with a toll tag' : 'billed by mail'}: ${list}${e.parts.length > 4 ? ' and more' : ''}. It’s an estimate from published rates${e.rough ? ', and part of it uses a typical rate' : ''}.` : `${far(km)} of toll road: ${road.tolls!.slice(0, 3).map((x) => esc(x.name)).join(', ')}.`;
+        const round = a.tolls ? (other ? ' That’s the least without a long way around. The longer road above has none.' : ' Skipping it too would be a very long way around.')
+          : t === 'none' ? ' There’s no way around it.' : t ? ` Avoiding ${t.left > 0.3 ? 'most of it' : 'it'} ${t.minutes > 1 ? `adds ${duration(t.minutes)}` : 'takes about as long'}${Math.abs(t.cost) > 0.5 ? ` and ${t.cost > 0 ? 'costs' : 'saves'} about ${about(Math.abs(t.cost))}` : ''}.` : '';
+        say.push(`<p class="hint toll"><i></i><span>${cost}${round}</span></p>`);
+      } else if (road.tolls) say.push('<p class="hint plain">No toll roads on this one.</p>');
+      else if (!this.checking) say.push('<p class="hint plain">Couldn’t check this road for tolls.</p>');
+      else say.push('<p class="hint plain">Checking for tolls</p>');
+      if (a.highways && road.left) say.push(`<p class="hint plain">${road.left.highways > 1.6 ? `${far(road.left.highways)} of highway is still in it, the least it could find.` : 'No highways on this one.'}</p>`);
+      if (a.ferries && road.left) say.push(`<p class="hint plain">${road.left.ferries > 0.1 ? 'It still takes a ferry, since no road goes there.' : 'No ferries on this one.'}</p>`);
+      word = say.join('');
     }
     return `<div class="avoid"><span>Avoid</span>${chip('tolls', 'Tolls')}${chip('highways', 'Highways')}${chip('ferries', 'Ferries')}</div>${word}`;
   }
@@ -207,7 +217,7 @@ export class App {
       const i = +slot.dataset.search!, p = this.trip.points[i], first = i === 0, last = i === this.trip.points.length - 1;
       slot.replaceWith(searchBox({
         services: this.env.services, value: p?.name, here: first, label: first ? 'Start' : last ? 'Destination' : 'Stop on the way', placeholder: first ? 'Start from' : last ? 'Where to?' : 'Stop on the way',
-        near: () => this.trip.points.find(Boolean) ?? undefined,
+        near: () => this.trip.points.find((x, k) => x && k !== i) ?? loadRecents()[0],
         pick: (place) => { this.editing = undefined; addRecent(place); this.fitNext = true; this.change((t) => { t.points[i] = point(place, p ? { dwell: p.dwell, chargeTo: p.chargeTo } : {}); }, true); this.nextEmpty(); },
         cancel: p ? () => { if (this.editing === p.key) { this.editing = undefined; this.list(true); } } : undefined,
       }));
@@ -251,7 +261,7 @@ export class App {
     try {
       const p = await this.session.plan(this.trip, this.settings, { signal: ctl.signal, draft: (d) => { if (fresh()) take(d); }, status: (t) => { if (fresh()) { this.busy = t; if (!this.peek) this.sign(); } } });
       if (!fresh()) return;
-      this.busy = ''; take(p);
+      this.busy = ''; this.checking = !!this.env.services.tolls; take(p);
       await this.tolls(p, ctl.signal);
     } catch (e) {
       if (!fresh()) return;
@@ -264,21 +274,35 @@ export class App {
     }
   }
 
-  /** Tolls come after the plan, since they never change it: which stretches, and what going around would take. */
+  /**
+   * Tolls come after the plan: which stretches, about what they cost, and what going around would take. The road on
+   * screen goes first, then the others, so they compare fairly. When the planner picks the road, tolls can change its mind.
+   */
   private async tolls(p: Planned, signal: AbortSignal) {
     if (!this.env.services.tolls) return;
-    const road = p.roads[p.road];
-    if (!road.tolls) { await this.session.tolls(road, signal); if (signal.aborted || this.planned !== p) return; if (!this.peek) this.paint(); }
-    if (!road.tolls?.length || this.settings.avoid.tolls || road.tolls.reduce((a, t) => a + t.km, 0) < 0.3) return;
+    const s = this.settings, gone = () => signal.aborted || this.planned !== p, show = () => { if (!this.peek) this.paint(); };
     try {
-      const other = await this.session.plan({ ...this.trip, road: -1 }, { ...this.settings, avoid: { ...this.settings.avoid, tolls: true } }, { signal });
-      if (signal.aborted || this.planned !== p) return;
+      this.checking = true;
+      for (const r of [p.roads[p.road], ...p.roads.filter((_, i) => i !== p.road)]) {
+        if (!r.tolls || !r.tollCost) { await this.session.tolls(r, s.tollTag, signal); if (gone()) return; show(); }
+      }
+    } finally { if (this.planned === p) this.checking = false; }
+    if (this.trip.road < 0 && p.roads.every((r) => r.tolls)) {
+      const best = bestRoad(p.roads, this.trip.mode, s);
+      if (best !== p.road) { p.road = best; show(); }
+    }
+    const road = p.roads[p.road];
+    if (!road.tolls?.length || s.avoid.tolls || road.tolls.reduce((a, t) => a + t.km, 0) < 0.3) { show(); return; }
+    try {
+      const other = await this.session.plan({ ...this.trip, road: -1 }, { ...s, avoid: { ...s.avoid, tolls: true } }, { signal });
+      if (gone()) return;
       const a = planOf(road, this.trip.mode), r = other.roads[other.road], b = planOf(r, this.trip.mode);
-      const left = await this.session.tolls(r, signal);
-      this.tolled = left?.length && left.reduce((x, t) => x + t.km, 0) > 1 ? 'none' : { minutes: b.totalMinutes - a.totalMinutes, km: r.km - road.km, cost: b.totalCost - a.totalCost };
-      if (!this.peek && !signal.aborted && this.planned === p) this.ways(this.now());
+      const left = (await this.session.tolls(r, s.tollTag, signal))?.reduce((x, t) => x + t.km, 0) ?? 0, had = road.tolls.reduce((x, t) => x + t.km, 0);
+      this.tolled = left > had * 0.8 ? 'none' : { left, minutes: b.totalMinutes - a.totalMinutes, km: r.km - road.km, cost: b.totalCost + tollOf(r) - a.totalCost - tollOf(road) };
+      if (!this.peek && !gone()) this.ways(this.now());
     } catch { /* the toll line still names the roads */ }
   }
+  private checking = false;
 
   // While something is held
 
@@ -447,7 +471,7 @@ export class App {
       case 'food': void this.food(id); break;
       case 'mode': this.change2((t) => { t.mode = b.dataset.mode as Trip['mode']; }); break;
       case 'road': this.change2((t) => { t.road = i; }); break;
-      case 'avoid': { const k = b.dataset.k as keyof Settings['avoid']; this.fitNext = true; this.set({ ...this.settings, avoid: { ...this.settings.avoid, [k]: !this.settings.avoid[k] } }); break; }
+      case 'avoid': { const k = b.dataset.k as keyof Settings['avoid']; this.fitNext = true; this.trip.road = -1; this.set({ ...this.settings, avoid: { ...this.settings.avoid, [k]: !this.settings.avoid[k] } }); break; }
       case 'leave': void pickLeave(this.trip.leaveAt).then((t) => { if (t !== undefined && t !== this.trip.leaveAt) this.change((x) => { x.leaveAt = t; }); }); break;
       case 'options': void editSettings(this.settings).then((s) => { if (s) this.set(s); }); break;
       case 'adapter': { const v = vehicleOf(this.settings); if (this.adapter) this.set({ ...this.settings, port: { ...this.settings.port, [v.id]: { port: v.port, adapters: [...v.adapters, this.adapter] } } }); break; }

@@ -11,6 +11,6 @@ export function start(env: Env): App {
   root.id = 'app';
   root.innerHTML = PAGE.replace(/\{(\w+)\}/g, (_, n) => icon(n));
   document.body.append(root);
-  if (env.preview) { const p = root.querySelector<HTMLElement>('#preview')!; p.textContent = env.preview; p.hidden = false; }
+  if (env.preview) { const p = root.querySelector<HTMLElement>('#preview')!; p.textContent = `${env.preview} `; p.insertAdjacentHTML('beforeend', '<a href="https://mjyousse.github.io/ev-planner-web/" target="_blank" rel="noopener">Open the full site</a> for street addresses.'); p.hidden = false; }
   return new App(env);
 }

@@ -119,6 +119,19 @@ export function planCautions(p: TripPlan, o: Pick<TripOptions, 'skipDealers' | '
   return out;
 }
 
+/** Service plazas sit on one side of a turnpike and their name says which, like "Westbound" or "(NB)". */
+export function wayOf(name: string): [north: number, east: number] | undefined {
+  const m = /\b(north|south|east|west)bound\b|\((n|s|e|w)b\)/i.exec(name);
+  const k = (m?.[1] ?? m?.[2])?.[0].toLowerCase();
+  return k ? ({ n: [1, 0], s: [-1, 0], e: [0, 1], w: [0, -1] } as Record<string, [number, number]>)[k] : undefined;
+}
+/** Above zero when the road goes that way over the 50 km around this spot. Curves near the plaza don't count. */
+function heads(route: DrivingRoute, km: number, [north, east]: [number, number]): number {
+  const at = (x: number) => route.points.find((p) => p.km >= x) ?? route.points[route.points.length - 1];
+  const a = at(Math.max(0, km - 25)), b = at(km + 25);
+  return (b.lat - a.lat) * north + (b.lon - a.lon) * Math.cos((a.lat * Math.PI) / 180) * east;
+}
+
 /** Plans one route both ways, fastest and cheapest, and loosens the limits in a sensible order when nothing fits. */
 export function planTrip(req: TripRequest, stations: Station[]): TripResult {
   const { route, options: o } = req;
@@ -128,7 +141,8 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
   const avoided = new Set(req.avoided);
   const all: Charger[] = [];
   for (const s of stations) {
-    const by = locator.passes(s.lat, s.lon);
+    const way = wayOf(s.name);
+    const by = locator.passes(s.lat, s.lon).filter((p) => !way || pins.has(s.id) || heads(route, p.routeKm, way) >= 0);
     if (!by.length || !(pins.has(s.id) || (carCanUse(s, v) && !avoided.has(s.id)))) continue;
     const main = by.reduce((b, p) => (p.offRouteKm < b.offRouteKm - 0.2 ? p : b));
     for (const p of by) all.push({ ...s, routeKm: p.routeKm, detourKm: p.offRouteKm, again: p !== main || undefined });

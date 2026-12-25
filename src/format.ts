@@ -2,6 +2,8 @@ const KM_PER_MI = 1.609344;
 export const esc = (s: string) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export const pct = (p: number) => `${Math.round(p)}%`;
 export const money = (d: number) => `$${d.toFixed(2)}`;
+/** An estimate, so no cents once it's more than a few dollars. */
+export const about = (d: number) => (d >= 5 ? `$${Math.round(d)}` : dollars(d));
 export const dollars = (d: number) => (d >= 100 ? `$${Math.round(d)}` : `$${d.toFixed(2)}`);
 export const distance = (km: number, miles: boolean) => { const v = miles ? km / KM_PER_MI : km; return `${v < 10 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v).toLocaleString('en-US')} ${miles ? 'mi' : 'km'}`; };
 export function duration(min: number): string {

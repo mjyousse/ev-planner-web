@@ -25,4 +25,4 @@ export const options = (o: Partial<TripOptions> = {}): TripOptions => ({
 
 const read = (f: string) => JSON.parse(fs.readFileSync(`preview/data/${f}.json`, 'utf8'));
 /** The preview's own highways, cities and saved charger list, so whole trips run with no network. */
-export const offline = () => ({ services: offlineServices(read('roads'), read('cities')), feed: offlineFeed(read('stations') as FeedStation[], '2026-12-24T17:29:00Z') });
+export const offline = () => ({ services: offlineServices(read('roads'), JSON.parse(fs.readFileSync('public/towns.json', 'utf8'))), feed: offlineFeed(read('stations') as FeedStation[], '2026-12-24T17:29:00Z') });

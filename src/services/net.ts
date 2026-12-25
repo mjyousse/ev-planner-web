@@ -10,7 +10,10 @@ export interface Leg {
   /** Likely speed limit for each piece of `coords`, km/h. */
   limits?: number[];
   road: string;
+  /** How many km of what the driver wants to avoid are still in it. Only set when they asked to avoid something. */
+  left?: Left;
 }
+export interface Left { tolls: number; highways: number; ferries: number }
 
 export interface Avoid { tolls: boolean; highways: boolean; ferries: boolean }
 
@@ -18,16 +21,17 @@ export interface Avoid { tolls: boolean; highways: boolean; ferries: boolean }
 export interface Services {
   /** The road through every point in order, one leg per gap. With two points and `alternatives`, other ways too. */
   route(points: LatLon[], o: { avoid: Avoid; alternatives: boolean; quick: boolean; signal?: AbortSignal }): Promise<Leg[][]>;
-  search(q: string, near: LatLon | undefined, signal: AbortSignal): Promise<Place[]>;
+  /** `final` is set when Enter was pressed, not while someone is still typing. */
+  search(q: string, near: LatLon | undefined, signal: AbortSignal, final?: boolean): Promise<Place[]>;
   nameOf(p: LatLon): Promise<Place>;
   elevation?(points: LatLon[]): Promise<number[] | undefined>;
   weather?(points: LatLon[], days: number): Promise<(HourlyWeather | undefined)[]>;
-  /** Toll roads along a road that is already chosen, with their names. No free source has the prices. */
+  /** Toll roads along a road that is already chosen, with their names. Prices are worked out from published rates. */
   tolls?(coords: [number, number][], signal?: AbortSignal): Promise<TollRoad[]>;
   amenities?(p: LatLon): Promise<string[]>;
 }
 
-export interface TollRoad { name: string; km: number; pieces: [number, number][][] }
+export interface TollRoad { name: string; /** Other names the same road goes by. */ also?: string[]; km: number; pieces: [number, number][][] }
 
 export interface HourlyWeather { start: number; tempC: number[]; windMs: number[]; windFrom: number[]; zone?: string; offsetSeconds?: number }
 

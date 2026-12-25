@@ -23,7 +23,7 @@ Pick a start and a destination and it plans the charging stops. Then change it w
 - **Pull the end of a green block** in the trip bar to charge longer or shorter there.
 - **Undo and redo** anything.
 
-It compares the cheapest and the fastest stops, picks among several roads, and adds one of its own that goes by the best chargers. It counts hills, the forecast for the hour you pass each place, real speeds, your car's charging curve and the price at that time of day. It marks toll roads and says how much longer it takes to avoid them. It does not know what the tolls cost, because no free source has that.
+It compares the cheapest and the fastest stops, picks among several roads, and adds one of its own that goes by the best chargers. It counts hills, the forecast for the hour you pass each place, real speeds, your car's charging curve and the price at that time of day. It marks toll roads, estimates what they cost from published rates, and says how much longer it takes to avoid them.
 
 When you're done, scan a code to open the trip in Apple Maps, Google Maps or this planner on your phone.
 
@@ -63,9 +63,9 @@ A push to `main` runs the tests and puts the site on GitHub Pages. There are no 
 
 ## Data
 
-Roads: [OSRM](https://project-osrm.org/) and [Valhalla](https://github.com/valhalla/valhalla) on FOSSGIS servers · Search: [Photon](https://photon.komoot.io/) · Weather: [Open-Meteo](https://open-meteo.com/), free for non-commercial use · Hills: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) · Food nearby: [Overpass](https://overpass-api.de/) · Map: [OpenFreeMap](https://openfreemap.org/), [OpenStreetMap](https://www.openstreetmap.org/copyright) · Preview highways: [Natural Earth](https://www.naturalearthdata.com/) · Lettering: [Overpass](https://github.com/RedHatOfficial/Overpass)
+Roads: [OSRM](https://project-osrm.org/) and [Valhalla](https://github.com/valhalla/valhalla) on FOSSGIS servers · Addresses: [US Census Bureau Geocoder](https://geocoding.geo.census.gov/geocoder/) · Towns: [GeoNames](https://www.geonames.org/), CC BY 4.0 · Places: [Photon](https://photon.komoot.io/), and [Nominatim](https://nominatim.org/) when you press Enter · Weather: [Open-Meteo](https://open-meteo.com/), free for non-commercial use · Hills: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) · Food nearby: [Overpass](https://overpass-api.de/) · Map: [OpenFreeMap](https://openfreemap.org/), [OpenStreetMap](https://www.openstreetmap.org/copyright) · Preview highways: [Natural Earth](https://www.naturalearthdata.com/) · Lettering: [Overpass](https://github.com/RedHatOfficial/Overpass)
 
-These are free community services with fair use limits, about one road request a second, so it can be slow when they're busy. Battery use is worked out from published figures, not measured in your car. Keep a margin.
+These are free community services with fair use limits, about one road request a second, so it can be slow when they're busy. Toll estimates use 2026 rates for a car, listed in `src/engine/tolls.ts`. Real tolls vary by time of day, tag and direction. Battery use is worked out from published figures, not measured in your car. Keep a margin.
 
 ## License
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.0 (2026-12-25)
+
+**Addresses**
+- Street addresses autofill with their exact number, from the US Census Bureau's address finder. The open map used before is missing many of them.
+- 17,000 US towns are built into the site, so they show at once, with state letters like "santa fe nm" and small typos allowed.
+- An address without a town is looked up around your trip.
+- The place search no longer cuts out after fast typing. Pressing Enter searches wider, and picks the first match as soon as it arrives.
+
+**Avoid tolls, highways and ferries**
+- These now really avoid them. Before, New York to Philadelphia still used 38 miles of toll road with tolls off.
+- When the last few miles would take hours to skip, like the tunnels into Manhattan, it says so.
+- It says what's left of whatever you avoid. The choice also goes along in a shared link.
+
+**Toll prices**
+- Estimated tolls in the trip total, worked out from published rates for toll roads, bridges and tunnels. They're labeled as estimates.
+- Tolls count when it picks the cheapest road.
+- An option for whether you have a toll tag, since bills by mail cost more.
+
+**Cars**
+- 2026 Tesla Model Y Premium AWD (Juniper).
+- The options show what each car uses at 70 mph.
+
+**Chargers**
+- Skips service plazas on the other side of the road, like a westbound one when you're driving east.
+
 ## 0.7.0 (2026-12-24)
 
 The planner is now something you drag into shape, with the phone apps' 0.6.1 planning behind it.

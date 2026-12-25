@@ -10,7 +10,7 @@ export function searchBox(o: { services: Services; label: string; placeholder: s
   box.className = 'search';
   box.innerHTML = `<input type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="${id}" aria-label="${esc(o.label)}" placeholder="${esc(o.placeholder)}" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${esc(o.value ?? '')}"><ul id="${id}" role="listbox" hidden></ul>`;
   const input = box.querySelector('input')!, list = box.querySelector('ul')!;
-  let rows: { p?: Place; here?: boolean; text: string; sub: string }[] = [], on = -1, timer = 0, ask: AbortController | undefined, picked = false;
+  let rows: { p?: Place; here?: boolean; text: string; sub: string }[] = [], on = -1, timer = 0, ask: AbortController | undefined, picked = false, stale = false, enter = false;
 
   const draw = (message?: string) => {
     list.innerHTML = rows.map((r, i) => `<li role="option" id="${id}-${i}" aria-selected="${i === on}" data-i="${i}">${icon(r.here ? 'here' : 'pin')}<span><b>${esc(r.text)}</b>${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</span></li>`).join('') + (message ? `<li class="none">${esc(message)}</li>` : '');
@@ -19,6 +19,7 @@ export function searchBox(o: { services: Services; label: string; placeholder: s
     if (on >= 0) input.setAttribute('aria-activedescendant', `${id}-${on}`); else input.removeAttribute('aria-activedescendant');
   };
   const recents = () => {
+    stale = false;
     rows = [...(o.here && navigator.geolocation ? [{ here: true, text: 'Where I am now', sub: '' }] : []), ...loadRecents().map((p) => ({ p, text: p.name, sub: p.detail }))];
     on = -1; draw();
   };
@@ -28,12 +29,17 @@ export function searchBox(o: { services: Services; label: string; placeholder: s
     if (q.length < 2) return recents();
     ask = new AbortController();
     const mine = ask;
+    stale = true;
+    if (!rows.some((r) => r.p) || list.hidden) { rows = []; on = -1; draw('Searching'); }
     try {
-      const found = await o.services.search(q, o.near?.(), mine.signal);
+      const found = await o.services.search(q, o.near?.(), mine.signal, enter);
       if (mine.signal.aborted) return;
-      rows = found.map((p) => ({ p, text: p.name, sub: p.detail })); on = rows.length ? 0 : -1;
-      draw(rows.length ? undefined : 'Nothing by that name. Try a city or a street address.');
-    } catch { if (!mine.signal.aborted) { rows = []; draw('Search didn’t answer. Try again, or click the spot on the map.'); } }
+      rows = found.map((p) => ({ p, text: p.name, sub: p.detail })); on = rows.length ? 0 : -1; stale = false;
+      if (enter && rows.length) { enter = false; return choose(0); }
+      const asked = enter;
+      enter = false;
+      draw(rows.length ? undefined : asked ? 'Nothing found. Try the street with its town, like 1100 Congress Ave, Austin.' : 'Nothing yet. Press Enter to search everywhere.');
+    } catch { if (!mine.signal.aborted) { rows = []; stale = enter = false; draw('Search didn’t answer. Try again, or click the spot on the map.'); } }
   };
   const choose = (i: number) => {
     const r = rows[i];
@@ -45,11 +51,11 @@ export function searchBox(o: { services: Services; label: string; placeholder: s
     }
     picked = true; ask?.abort(); o.pick(r.p!);
   };
-  input.addEventListener('input', () => { clearTimeout(timer); timer = window.setTimeout(look, 220); });
+  input.addEventListener('input', () => { clearTimeout(timer); stale = true; enter = false; timer = window.setTimeout(look, 300); });
   input.addEventListener('focus', () => { input.select(); if (!input.value || input.value === (o.value ?? '')) recents(); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (rows.length) { e.preventDefault(); on = (on + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length; draw(); list.children[on]?.scrollIntoView({ block: 'nearest' }); } }
-    else if (e.key === 'Enter') { e.preventDefault(); if (on >= 0) choose(on); else { clearTimeout(timer); void look(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); if (on >= 0 && !stale) choose(on); else if (input.value.trim().length > 1) { const waiting = enter; enter = true; if (!waiting) { clearTimeout(timer); void look(); } } }
     else if (e.key === 'Escape') { e.stopPropagation(); input.value = o.value ?? ''; picked = true; o.cancel?.(); }
   });
   list.addEventListener('pointerdown', (e) => e.preventDefault());

@@ -1,7 +1,8 @@
 import { distanceKm, fastDistanceKm, type LatLon } from '../engine/geo';
 import type { FeedStation } from '../engine/pricing';
 import type { FeedSource } from './feed';
-import { RouteError, type Leg, type Place, type Services, type TollRoad } from './net';
+import { TownList, townPlace, type Town } from './towns';
+import { RouteError, type Leg, type Services, type TollRoad } from './net';
 
 /**
  * A stand-in for the live services, used by the private preview and the tests. Roads are the US highways from Natural
@@ -84,8 +85,8 @@ export class HighwayRouter {
         if (done.has(m)) continue;
         let h = km10 / 10 / kmh;
         if (penal?.has(e)) h *= 1.35;
-        if (avoid.tolls && toll) h *= 6;
-        if (avoid.highways && kmh >= 110) h *= 4;
+        if (avoid.tolls && toll) h *= 30;
+        if (avoid.highways && kmh >= 110) h *= 6;
         const c = cost.get(n)! + h;
         if (c < (cost.get(m) ?? Infinity)) { cost.set(m, c); prev.set(m, e); q.push(c + fastDistanceKm(this.at[m].lat, this.at[m].lon, goal.lat, goal.lon) / 125, m); }
       }
@@ -95,9 +96,11 @@ export class HighwayRouter {
     for (let n = b; n !== a;) { const e = prev.get(n)!; used.unshift(e); n = this.d.edges[e][0] === n ? this.d.edges[e][1] : this.d.edges[e][0]; }
     const coords: [number, number][] = [[from.lon, from.lat], [this.at[a].lon, this.at[a].lat]], limits: number[] = [60];
     let km = (distanceKm(from, this.at[a]) + distanceKm(this.at[b], to)) * 1.2, hours = km / 50, n = a;
-    const roads = new Map<string, number>();
+    const roads = new Map<string, number>(), left = { tolls: 0, highways: 0, ferries: 0 };
     for (const e of used) {
-      const [x, y, km10, kmh, name] = this.d.edges[e];
+      const [x, y, km10, kmh, name, toll] = this.d.edges[e];
+      if (toll) left.tolls += km10 / 10;
+      if (kmh >= 110) left.highways += km10 / 10;
       const line = x === n ? this.lines[e] : [...this.lines[e]].reverse();
       for (const c of line.slice(1)) { coords.push(c); limits.push(kmh); }
       km += km10 / 10; hours += km10 / 10 / kmh;
@@ -106,13 +109,13 @@ export class HighwayRouter {
       n = x === n ? y : x;
     }
     coords.push([to.lon, to.lat]); limits.push(60);
-    return { leg: { coords, km, seconds: hours * 3600, limits, road: [...roads].sort((p, r) => r[1] - p[1])[0]?.[0] ?? '' }, used };
+    return { leg: { coords, km, seconds: hours * 3600, limits, road: [...roads].sort((p, r) => r[1] - p[1])[0]?.[0] ?? '', left }, used };
   }
 }
 
-export function offlineServices(roads: RoadData, cities: CityRow[]): Services & { lines(): GeoJSON.FeatureCollection } {
+export function offlineServices(roads: RoadData, towns: Town[]): Services & { lines(): GeoJSON.FeatureCollection } {
+  const list = new TownList(towns);
   let router: HighwayRouter | undefined;
-  const place = ([name, state, lat, lon]: CityRow): Place => ({ name, detail: state, lat, lon });
   return {
     /** The highways for drawing, tagged with their speed. */
     lines: () => ({ type: 'FeatureCollection', features: (router ??= new HighwayRouter(roads)).shapes }),
@@ -146,16 +149,15 @@ export function offlineServices(roads: RoadData, cities: CityRow[]): Services & 
       }
       return [...by.values()].sort((a, b) => b.km - a.km);
     },
-    async search(q) {
-      const words = q.toLowerCase().replace(/,/g, ' ').split(/\s+/).filter(Boolean);
-      const starts = (c: CityRow) => Number(c[0].toLowerCase().startsWith(words[0]));
-      return cities.filter(([n, s]) => { const t = `${n} ${s}`.toLowerCase(); return words.every((w) => t.includes(w)); })
-        .sort((a, b) => starts(b) - starts(a) || b[4] - a[4]).slice(0, 7).map(place);
+    /** A street address finds its town, since the preview has no streets. */
+    async search(q, near) {
+      const hit = list.find(q, near);
+      if (hit.length) return hit.map(townPlace);
+      return (list.endOf(q)?.towns ?? []).map((t) => ({ ...townPlace(t), detail: `${townPlace(t).detail}. The preview has no streets, so this is the town` }));
     },
     async nameOf(at) {
-      let best = cities[0], d = Infinity;
-      for (const c of cities) { const x = fastDistanceKm(at.lat, at.lon, c[2], c[3]); if (x < d) { d = x; best = c; } }
-      return d < 12 ? { ...place(best), ...at } : { name: `Near ${best[0]}`, detail: best[1], ...at };
+      const { t, km } = list.nearest(at)!;
+      return km < 12 ? { ...townPlace(t), ...at } : { name: `Near ${t[0]}`, detail: townPlace(t).detail, ...at };
     },
   };
 }

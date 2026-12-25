@@ -82,6 +82,11 @@ describe('planning', () => {
     expect(p.stops.map((x) => x.charger.id)).toEqual([s.id, s.id]);
   });
 
+  it('skips a service plaza on the other side of the road', () => {
+    const [north, south] = [station(200, { name: 'Milford, CT - Northbound - Tesla Supercharger' }), station(200, { name: 'Milford, CT - Southbound - Tesla Supercharger', price: { perKWh: 0.1, source: 'feed' } })];
+    expect(go(420, [north, south]).fastest.stops.map((x) => x.charger.id)).toEqual([north.id]);
+  });
+
   it('goes for the cheap one only when it pays after the extra miles', () => {
     const near = station(200, { price: { perKWh: 0.6, source: 'feed' } });
     const cheap = station(205, { price: { perKWh: 0.2, source: 'feed' } });

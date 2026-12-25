@@ -74,8 +74,20 @@ export const IONIQ5_LR: VehicleProfile = {
   acceptsTesla: true, cdA: 0.288 * 2.6, teslaCapKW: EGMP_TESLA_KW, builtIn: true, port: 'NACS', adapters: [],
 };
 
+/**
+ * 2026 Model Y Premium AWD, the refreshed one people call Juniper. 78.4 kWh pack, 75 usable, 4,396 lb, Cd 0.22 (EV
+ * Specifications, EV Database). The reference sits between EV Database's 178 Wh/km at 110 km/h, which works out to 162
+ * at 100, and InsideEVs' 70 mph drive at 3.7 mi/kWh, which works out to 149. 10 to 80% in about 27 minutes.
+ */
+export const MODELY_PREMIUM_AWD: VehicleProfile = {
+  id: 'tesla-modely-premium-awd-2026', name: 'Tesla Model Y', trim: 'Premium AWD · 2026 (Juniper)',
+  usableKWh: 75, referenceWhPerKm: 155, curbMassKg: 1994, extraWeightKg: 0, maxChargeKW: 250,
+  curve: pts([[0, 170], [10, 250], [20, 235], [30, 195], [40, 160], [50, 130], [60, 108], [70, 88], [80, 68], [90, 42], [100, 12]]),
+  acceptsTesla: true, cdA: 0.22 * 2.65, builtIn: true, grossKWh: 78.4, port: 'NACS', adapters: [],
+};
+
 export const MODELY_LR: VehicleProfile = {
-  id: 'tesla-modely-lr-awd', name: 'Tesla Model Y', trim: 'Long Range AWD',
+  id: 'tesla-modely-lr-awd', name: 'Tesla Model Y', trim: 'Long Range AWD · 2020 to 2024',
   usableKWh: 75, referenceWhPerKm: 155, curbMassKg: 1980, extraWeightKg: 0, maxChargeKW: 250,
   curve: pts([[0, 170], [10, 250], [20, 240], [30, 200], [40, 170], [50, 140], [60, 115], [70, 95], [80, 75], [90, 45], [100, 15]]),
   acceptsTesla: true, cdA: 0.23 * 2.6, builtIn: true, port: 'NACS', adapters: [],
@@ -105,4 +117,4 @@ export const MORE_VEHICLES: VehicleProfile[] = SPECS.map(([id, name, trim, usabl
   port: 'NACS' as const, adapters: [], teslaCapKW: EGMP.test(id) ? EGMP_TESLA_KW : undefined,
 }));
 
-export const BUILT_INS: VehicleProfile[] = [EV9_GTLINE, IONIQ5_LR, MODELY_LR, ...MORE_VEHICLES];
+export const BUILT_INS: VehicleProfile[] = [EV9_GTLINE, IONIQ5_LR, MODELY_PREMIUM_AWD, MODELY_LR, ...MORE_VEHICLES];

@@ -4,8 +4,9 @@ import type { PlanWaypoint, TripPlan } from './engine/planner';
 import type { Charger, Station } from './engine/pricing';
 import { applyElevation, applyWeather, cellCenter, cellKey, clockSteps, joinLegs, legPoints, spread, type LegPoints } from './engine/road';
 import { KM_PER_MILE, type Caution, type CheaperPick, type TripOptions } from './engine/trip';
+import { estimateTolls, type TollEstimate } from './engine/tolls';
 import type { FeedSource } from './services/feed';
-import { RouteError, type HourlyWeather, type Leg, type Services, type TollRoad } from './services/net';
+import { RouteError, type HourlyWeather, type Left, type Leg, type Services, type TollRoad } from './services/net';
 import { vehicleOf, type Settings, type Trip, type TripPoint } from './store';
 
 export interface Road {
@@ -26,6 +27,10 @@ export interface Road {
   tolls?: TollRoad[];
   /** The same stretches as km along the road, joined up. */
   tollKm?: [number, number][];
+  /** What those tolls come to, worked out from published rates. */
+  tollCost?: TollEstimate;
+  /** Set when the driver asked to avoid something: km of it that are still here. */
+  left?: Left;
 }
 
 export interface Planned {
@@ -41,6 +46,7 @@ export interface Planned {
 }
 
 /** The stops shown for a road: the cheap ones when they are worth it, else the fast ones. */
+export const tollOf = (r: Road) => r.tollCost?.total ?? 0;
 export const planOf = (r: Road, mode: Trip['mode']): TripPlan => (mode === 'cheapest' && r.cheapest) || r.fastest;
 
 /**
@@ -52,7 +58,7 @@ export function bestRoad(roads: Road[], mode: Trip['mode'], s: Pick<Settings, 's
   const risk = (p: TripPlan) => p.stops.reduce((a, x) => a + (x.pinned ? 0 : (x.charger.dealer ? 40 : 0) + (x.charger.stalls < 2 ? 12 : 0) + (x.charger.kw < 60 ? 10 : 0)), 0);
   const time = (r: Road) => { const p = planOf(r, mode); return p.totalMinutes + p.stops.length * (1 - s.stopsBias) * 20 + risk(p); };
   const quickest = Math.min(...roads.map((r) => r.fastest.totalMinutes));
-  const money = (r: Road) => { const p = planOf(r, mode); return p.totalCost + ((p.totalKm + p.detourKm) / KM_PER_MILE) * s.operatingCostPerMile + risk(p) * 0.25 + (s.cheapestMaxExtra && p.totalMinutes - quickest > s.cheapestMaxExtra + 1 ? 1e6 : 0); };
+  const money = (r: Road) => { const p = planOf(r, mode); return p.totalCost + tollOf(r) + ((p.totalKm + p.detourKm) / KM_PER_MILE) * s.operatingCostPerMile + risk(p) * 0.25 + (s.cheapestMaxExtra && p.totalMinutes - quickest > s.cheapestMaxExtra + 1 ? 1e6 : 0); };
   const score = mode === 'fastest' ? time : money;
   return roads.reduce((b, r, i) => (score(r) < score(roads[b]) - 1e-6 ? i : b), 0);
 }
@@ -203,10 +209,11 @@ export class Session {
 
   private tollCache = new Map<string, TollRoad[]>();
   /** Looks up toll roads on a finished road and marks them on it. Kept, since it costs a request or more. */
-  async tolls(road: Road, signal?: AbortSignal): Promise<TollRoad[] | undefined> {
+  async tolls(road: Road, tag = true, signal?: AbortSignal): Promise<TollRoad[] | undefined> {
     const t = await this.findTolls(road, signal);
     road.tolls = t;
     road.tollKm = t && tollStretches(road, t);
+    road.tollCost = t && estimateTolls(t, tag);
     return t;
   }
   private async findTolls(road: Road, signal?: AbortSignal): Promise<TollRoad[] | undefined> {
@@ -260,7 +267,8 @@ export class Session {
       const coords = legs.flatMap((l, i) => (i ? l.leg.coords.slice(1) : l.leg.coords));
       if (!a.ok) { reach.push({ coords, reachKm: a.reachKm }); continue; }
       const longest = legs.reduce((x, y) => (y.leg.km > x.leg.km ? y : x));
-      done.push({ name: longest.leg.road, coords, route, pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
+      const left = legs.some((l) => l.leg.left) ? legs.reduce((s, l) => ({ tolls: s.tolls + (l.leg.left?.tolls ?? 0), highways: s.highways + (l.leg.left?.highways ?? 0), ferries: s.ferries + (l.leg.left?.ferries ?? 0) }), { tolls: 0, highways: 0, ferries: 0 }) : undefined;
+      done.push({ left, name: longest.leg.road, coords, route, pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
     }
     return { done, reach };
   }

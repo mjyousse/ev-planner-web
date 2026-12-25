@@ -1,7 +1,8 @@
 import qrcode from 'qrcode-generator';
 import { KNOWN_NETWORKS } from '../engine/trip';
 import { PLUGS, type Plug } from '../engine/plugs';
-import { BUILT_INS, capacityText } from '../engine/vehicles';
+import { EnergyModel } from '../engine/energy';
+import { BUILT_INS, capacityText, type VehicleProfile } from '../engine/vehicles';
 import { esc } from '../format';
 import { appleLink, googleLinks, type NavStop } from '../links';
 import type { Settings } from '../store';
@@ -20,6 +21,8 @@ export function open(title: string, html: string, cls = ''): { box: HTMLDialogEl
   return { box, closed };
 }
 
+/** What the car uses on a flat road at 70 mph in mild weather, the way the planner counts it. */
+const usage = (v: VehicleProfile) => { const m = new EnergyModel(v); return `${Math.round(m.whPerKm(70 * 1.609344) * 1.609344)} Wh/mi at 70 mph`; };
 const check = (name: string, on: boolean, title: string, sub = '') => `<label class="check"><input type="checkbox" name="${name}"${on ? ' checked' : ''}><span>${title}${sub ? `<small>${sub}</small>` : ''}</span></label>`;
 const range = (name: string, v: number, min: number, max: number, step: number, title: string, unit: string, sub = '') =>
   `<label class="range"><span>${title}<output data-for="${name}">${unit.replace('#', String(v))}</output></span><input type="range" name="${name}" min="${min}" max="${max}" step="${step}" value="${v}" data-unit="${esc(unit)}">${sub ? `<small>${sub}</small>` : ''}</label>`;
@@ -46,7 +49,8 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
       ${range('cheapestMaxExtra', s.cheapestMaxExtra, 0, 240, 15, 'Extra time you’d give to save money', '# min', '0 means any amount. The Cheapest plan stays inside this.')}
       ${check('preferBigger', s.preferBigger, 'Prefer sites with four stalls or more', 'Fewer waits, and one broken stall doesn’t strand you')}
       ${check('skipDealers', s.skipDealers, 'Skip car dealers', 'They often close at night or turn visitors away')}
-      ${check('teslaMember', s.teslaMember, 'I pay for Tesla’s charging membership')}</fieldset>
+      ${check('teslaMember', s.teslaMember, 'I pay for Tesla’s charging membership')}
+      ${check('tollTag', s.tollTag, 'I have a toll tag', 'Like E-ZPass, TxTag or SunPass. Tolls billed by mail cost more')}</fieldset>
     <fieldset><legend>Which chargers</legend>
       <div class="chips">${KNOWN_NETWORKS.map((n) => `<label><input type="checkbox" name="net" value="${esc(n)}"${s.networks.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
       <p class="hint plain">With none picked, it uses them all.</p>
@@ -60,7 +64,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
   const adapters = (have: Plug[]) => {
     const port = get('port').value;
     box.querySelector('[data-adapters]')!.innerHTML = PLUGS.filter((x) => x !== port && x !== 'CHAdeMO').map((x) => check(`ad-${x}`, have.includes(x), `I carry a ${x === 'CCS1' ? 'CCS' : x} adapter`)).join('');
-    box.querySelector('[data-car]')!.textContent = `${capacityText(car())}, up to ${car().maxChargeKW} kW. Range and charging come from published figures, not your car.`;
+    box.querySelector('[data-car]')!.textContent = `${capacityText(car())}, up to ${car().maxChargeKW} kW, about ${usage(car())}. Range and charging come from published figures, not your car.`;
   };
   adapters(p.adapters);
   form.addEventListener('input', (e) => {
@@ -78,7 +82,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
     const ports = { ...s.port };
     if (usual) delete ports[c.id]; else ports[c.id] = { port, adapters: ads };
     next = { ...s, vehicleId: c.id, port: ports, usePct: n('usePct'), speedPct: n('speedPct'), maxMph: n('maxMph'), weather: b('weather'), minSoC: n('minSoC'), maxSoC: Math.max(n('maxSoC'), n('minSoC') + 20),
-      stopsBias: n('stopsBias') / 100, cheapestMaxExtra: n('cheapestMaxExtra'), preferBigger: b('preferBigger'), skipDealers: b('skipDealers'), teslaMember: b('teslaMember'),
+      stopsBias: n('stopsBias') / 100, cheapestMaxExtra: n('cheapestMaxExtra'), preferBigger: b('preferBigger'), skipDealers: b('skipDealers'), teslaMember: b('teslaMember'), tollTag: b('tollTag'),
       networks: [...form.querySelectorAll<HTMLInputElement>('[name=net]:checked')].map((x) => x.value), maxPrice: n('maxPrice') / 100, minKW: n('minKW'), miles: !b('km') };
   }, { capture: true });
   await closed;
