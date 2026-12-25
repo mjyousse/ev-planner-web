@@ -9,7 +9,7 @@ import { navStops } from './links';
 import type { FeedSource } from './services/feed';
 import type { Place, Services } from './services/net';
 import { bestRoad, NoWayError, planOf, Session, tollOf, type Planned, type Road } from './session';
-import { addRecent, loadRecents, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
+import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
 import { timeline, zoneAt, type Block } from './timeline';
 import { editSettings, pickLeave, sendTrip } from './ui/dialogs';
 import { listHTML } from './ui/list';
@@ -111,6 +111,21 @@ export class App {
     this.wire();
     this.paint();
     if (env.example && !linked && !loadTrip()) void this.show(env.example); else void this.replan();
+    void this.rename();
+  }
+
+  /** Addresses saved or shared before the official street names were here may have a wrong one. */
+  private async rename() {
+    const fix = this.env.services.rename;
+    if (!fix) return;
+    for (const p of [...this.trip.points, ...loadRecents()]) {
+      if (!p || !/^\d/.test(p.name)) continue;
+      const was = p.name, { name } = await fix({ name: was, detail: p.detail, lat: p.lat, lon: p.lon }).catch(() => p);
+      if (name === was) continue;
+      renameRecent(was, name);
+      for (const q of this.trip.points) if (q && q.name === was) q.name = name;
+      saveTrip(this.trip); this.paint();
+    }
   }
   private async show(names: [string, string]) {
     const found = await Promise.all(names.map(async (n) => (await this.env.services.search(n, undefined, new AbortController().signal))[0]));

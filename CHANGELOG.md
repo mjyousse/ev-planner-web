@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0 (2026-12-25)
+
+**Official street names**
+- Address search now goes by the records of the states, counties and cities that name the streets, about 126 million addresses. Some streets used to come up under the wrong name, a Street as a Road for example, because the Census Bureau's list has them wrong.
+- Results show sooner and with less typing. A house number and the first few letters of the street are enough.
+- Newer neighborhoods come up, along with streets typed with the wrong type or one letter off.
+- When a number can't be found in the town you typed, the street or the town comes up and says so, instead of a house somewhere else.
+- Street types are written out: Street, Avenue, Boulevard.
+- Addresses already saved in your trip and recent searches are checked and put right.
+- Where a state shares no records, the Census Bureau finds the house and OpenStreetMap checks the name.
+- The street list is part of the site, so most address searches no longer go to anyone else.
+
 ## 0.9.0 (2026-12-25)
 
 **Blue and gold**

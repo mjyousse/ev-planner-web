@@ -63,6 +63,8 @@ export function addRecent(p: Place) {
   const same = (a: LatLon, b: LatLon) => Math.abs(a.lat - b.lat) < 0.001 && Math.abs(a.lon - b.lon) < 0.001;
   write('evp.v5.recents', [{ name: p.name, detail: p.detail, lat: p.lat, lon: p.lon }, ...loadRecents().filter((x) => !same(x, p))].slice(0, 8));
 }
+/** Puts a saved address's name right without moving it in the list. */
+export const renameRecent = (from: string, to: string) => write('evp.v5.recents', loadRecents().map((p) => (p.name === from ? { ...p, name: to } : p)));
 export const loadTrip = () => { const t = read<Trip>('evp.v5.trip'); return t && Array.isArray(t.points) && t.points.length > 1 ? { ...newTrip(), ...t } : undefined; };
 export const saveTrip = (t: Trip) => write('evp.v5.trip', t);
 

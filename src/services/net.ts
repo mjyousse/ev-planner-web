@@ -26,6 +26,8 @@ export interface Services {
   /** `final` is set when Enter was pressed, not while someone is still typing. */
   search(q: string, near: LatLon | undefined, signal: AbortSignal, final?: boolean): Promise<Place[]>;
   nameOf(p: LatLon): Promise<Place>;
+  /** Puts a saved address's street name right, if the official record has it differently. */
+  rename?(p: Place): Promise<Place>;
   elevation?(points: LatLon[]): Promise<number[] | undefined>;
   weather?(points: LatLon[], days: number): Promise<(HourlyWeather | undefined)[]>;
   /** Toll roads along a road that is already chosen, with their names. Prices are worked out from published rates. */

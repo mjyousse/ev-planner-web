@@ -44,7 +44,7 @@ describe('finding an address', () => {
   });
   it('reads the Census Bureau’s answer the way people write addresses', () => {
     const j = { result: { addressMatches: [{ matchedAddress: '301 W 2ND ST, AUSTIN, TX, 78701', coordinates: { x: -97.747, y: 30.264 } }] } };
-    expect(parseCensus(j)).toEqual([{ name: '301 W 2nd St', detail: 'Austin, TX 78701', lat: 30.264, lon: -97.747 }]);
+    expect(parseCensus(j)).toEqual([{ name: '301 W 2nd Street', detail: 'Austin, TX 78701', lat: 30.264, lon: -97.747 }]);
     expect(parseCensus(undefined)).toEqual([]);
   });
   it('lists a street once per town and drops the same address said twice', () => {

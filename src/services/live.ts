@@ -1,5 +1,6 @@
 import { distanceKm, type LatLon } from '../engine/geo';
 import { STATES } from './states';
+import { StreetNames, liveSquare, pieces, written } from './streets';
 import { liveTowns, townPlace, type TownList } from './towns';
 import { Turnstile, type HourlyWeather, type Place, type Services } from './net';
 import { osrmRoute, tollRoads } from './osrm';
@@ -74,17 +75,60 @@ async function findPlaces(q: string, near: LatLon | undefined, signal: AbortSign
     return last(mergePlaces([...own, ...best, ...mapped]).slice(0, 7));
   }
   const [number, rest] = house, end = towns?.endOf(q);
+  const names = new StreetNames(liveSquare, (p) => towns?.nearest(p)?.t[0]);
+  // The official record comes first. It has most house numbers, new ones too, and the name each street really has.
+  const own = await quiet(names.find(number, end ? end.street.replace(/^\s*\S+\s+/, '') : rest, end ? end.towns.slice(0, 2).map((t) => ({ lat: t[2], lon: t[3], town: t[0], state: t[1] })) : near ? [near] : []), []);
+  signal.throwIfAborted();
+  const sure = own.filter((x) => x.off < 1).map((x) => x.place);
+  if (sure.length && !own[0].lone) return Promise.all(sure.map((p, i) => (i < 3 ? fuller(p, signal) : p)));
   const tries = end ? [q, ...end.towns.map((t) => `${end.street}, ${t[0]}, ${t[1]}`)] : [q, ...(near && towns ? towns.around(near) : []).map((t) => `${q}, ${t[0]}, ${t[1]}`)];
-  const got = (await Promise.all([...new Set(tries)].map((t) => quiet(censusFind(t, signal), [])))).flat();
-  const away = (p: Place) => (near ? distanceKm(near, p) : 0);
-  const sorted = (list: Place[]) => mergePlaces(list.map((p) => ({ p, m: missed(rest, p), d: away(p) })).sort((a, b) => a.m - b.m || a.d - b.d).map((x) => x.p));
-  if (got.length) return sorted(got).slice(0, 7);
+  // It guesses when it has no match, so an answer on the other side of town or in another one doesn't count.
+  const asked = pieces(end ? end.street.replace(/^\s*\S+\s+/, '') : rest.split(',')[0]);
+  const fair = (list: Place[]) => list.filter((p) => {
+    const { core, turn, type } = pieces(houseNumber(p.name)?.[1] ?? p.name);
+    if (/^\d/.test(core) && asked.type && type && type !== asked.type) return false;
+    return !(asked.turn && turn && turn !== asked.turn) && (!end || end.towns.some((t) => distanceKm(p, { lat: t[2], lon: t[3] }) < 60));
+  });
+  const got = fair((await Promise.all([...new Set(tries)].map((t) => quiet(censusFind(t, signal), [])))).flat());
+  const from = end ? { lat: end.towns[0][2], lon: end.towns[0][3] } : near, away = (p: Place) => (from ? distanceKm(from, p) : 0);
+  const best = (list: Place[]) => mergePlaces(list.map((p) => ({ p, m: missed(rest, p), d: away(p) })).sort((a, b) => a.m - b.m || a.d - b.d).map((x) => x.p));
+  const sorted = async (list: Place[]) => {
+    const named = await Promise.all(best(list).slice(0, 7).map((p) => rightName(p, names, signal)));
+    return best([...own.filter((x) => !(x.lone && named.length)).map((x) => x.place), ...named]).slice(0, 7);
+  };
+  if (got.length || own.length) return sorted(got);
   const streets = await quiet(photon(end ? `${end.street.replace(/^\s*\S+\s+/, '')} ${end.towns[0][0]}` : rest, near, signal, '&layer=street').then(parseStreets), []);
-  const guessed = (await Promise.all(streets.slice(0, 3).map((s) => quiet(censusFind(`${number} ${s.street}, ${s.city}, ${s.state} ${s.zip}`, signal), [])))).flat();
-  if (guessed.length) return sorted(guessed).slice(0, 7);
+  const guessed = fair((await Promise.all(streets.slice(0, 3).map((s) => quiet(censusFind(`${number} ${s.street}, ${s.city}, ${s.state} ${s.zip}`, signal), [])))).flat());
+  if (guessed.length) return sorted(guessed);
   if (final) { const found = await quiet(nominatim(q, signal), []); if (found.length) return found; }
-  const loose = streets.slice(0, 4).map((s): Place => ({ name: s.street, detail: `${s.city}, ${s.state}. Couldn’t find number ${number}, so this is the street`, lat: s.lat, lon: s.lon }));
+  // Only the street that was typed, in or near the town that was typed.
+  const alike = streets.filter((s) => (pieces(s.street).core === asked.core || !end) && (!end || end.towns.some((t) => distanceKm(s, { lat: t[2], lon: t[3] }) < 60)));
+  const loose = alike.slice(0, 4).map((s): Place => ({ name: s.street, detail: `${s.city}, ${s.state}. Couldn’t find number ${number}, so this is the street`, lat: s.lat, lon: s.lon }));
   return mergePlaces([...loose, ...(end?.towns ?? []).slice(0, 3).map((t) => ({ ...townPlace(t), detail: `${townPlace(t).detail}. Couldn’t find that address, so this is the town` }))]).slice(0, 7);
+}
+
+/** A few official records leave off "Street" or "Road". The Census Bureau fills that in. */
+async function fuller(p: Place, signal: AbortSignal): Promise<Place> {
+  const street = houseNumber(p.name)?.[1] ?? p.name, has = pieces(street);
+  if (has.type || /\d/.test(has.core)) return p;
+  const got = await censusFind(`${p.name}, ${p.detail}`, signal).catch(() => [] as Place[]);
+  signal.throwIfAborted();
+  return got.length === 1 && pieces(houseNumber(got[0].name)?.[1] ?? '').core === has.core && distanceKm(got[0], p) < 2 ? { ...p, name: got[0].name } : p;
+}
+
+/**
+ * The Census Bureau knows where houses are, but it has some streets under the wrong name: a Road that is really a
+ * Street. The official record settles it, and where there is no record, the open map does.
+ */
+async function rightName(p: Place, names: StreetNames, signal: AbortSignal): Promise<Place> {
+  const known = await names.check(p).catch(() => undefined);
+  signal.throwIfAborted();
+  if (known) return known;
+  const [number, street] = houseNumber(p.name) ?? ['', p.name], want = pieces(street);
+  const mapped = await photon(`${street} ${p.detail.split(',')[0]}`, p, signal, '&layer=street').then(parseStreets, () => [] as Street[]);
+  signal.throwIfAborted();
+  const near = mapped.filter((s) => pieces(s.street).core === want.core && distanceKm(s, p) < 2).sort((a, b) => Number(pieces(a.street).type !== want.type) - Number(pieces(b.street).type !== want.type) || distanceKm(a, p) - distanceKm(b, p))[0];
+  return near ? { ...p, name: `${number} ${near.street}`.trim() } : p;
 }
 
 const SHORT: Record<string, string> = { street: 'st', avenue: 'ave', av: 'ave', boulevard: 'blvd', drive: 'dr', road: 'rd', lane: 'ln', court: 'ct', circle: 'cir', place: 'pl', parkway: 'pkwy', highway: 'hwy', trail: 'trl', terrace: 'ter', north: 'n', south: 's', east: 'e', west: 'w', northwest: 'nw', northeast: 'ne', southwest: 'sw', southeast: 'se' };
@@ -111,13 +155,13 @@ export function parseStreets(j: any): Street[] {
 export const mergePlaces = (list: Place[]) => list.filter((p, i) => list.findIndex((o) => Math.abs(o.lat - p.lat) < 0.002 && Math.abs(o.lon - p.lon) < 0.002) === i);
 
 const CENSUS = 'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=jsonp&address=';
-const asked = new Map<string, Promise<Place[]>>();
+const answers = new Map<string, Promise<Place[]>>();
 async function censusFind(q: string, signal: AbortSignal): Promise<Place[]> {
   const key = q.trim().toLowerCase();
   // It needs a number, a street and a town or ZIP.
   if (key.split(/[\s,]+/).length < 4) return [];
-  let p = asked.get(key);
-  if (!p) { p = walled(CENSUS + encodeURIComponent(q.trim())).then(parseCensus); asked.set(key, p); p.catch(() => asked.delete(key)); if (asked.size > 200) asked.delete(asked.keys().next().value!); }
+  let p = answers.get(key);
+  if (!p) { p = walled(CENSUS + encodeURIComponent(q.trim())).then(parseCensus); answers.set(key, p); p.catch(() => answers.delete(key)); if (answers.size > 200) answers.delete(answers.keys().next().value!); }
   const got = await p;
   signal.throwIfAborted();
   return got;
@@ -126,7 +170,7 @@ async function censusFind(q: string, signal: AbortSignal): Promise<Place[]> {
 export function parseCensus(j: any): Place[] {
   return (j?.result?.addressMatches ?? []).slice(0, 5).map((m: any): Place => {
     const [street, city = '', state = '', zip = ''] = String(m.matchedAddress).split(',').map((x) => x.trim());
-    return { name: nice(street), detail: `${nice(city)}, ${state} ${zip}`.trim(), lat: +m.coordinates.y, lon: +m.coordinates.x };
+    return { name: written(nice(street)), detail: `${nice(city)}, ${state} ${zip}`.trim(), lat: +m.coordinates.y, lon: +m.coordinates.x };
   });
 }
 /** "2ND ST NW" as people write it. */
@@ -197,6 +241,13 @@ export const live: Services = {
   tolls: tollRoads,
 
   search: findPlaces,
+  async rename(p) {
+    if (!houseNumber(p.name)) return p;
+    const towns = await liveTowns().catch(() => undefined);
+    const known = await new StreetNames(liveSquare, (at) => towns?.nearest(at)?.t[0]).check(p).catch(() => undefined);
+    // Only the name changes. The pin stays where the driver put it.
+    return known ? { ...p, name: known.name } : p;
+  },
 
   async nameOf(at) {
     try {
