@@ -4,7 +4,7 @@
 
 **Official street names**
 - Address search now goes by the records of the states, counties and cities that name the streets, about 126 million addresses. Some streets used to come up under the wrong name, a Street as a Road for example, because the Census Bureau's list has them wrong.
-- Results show sooner and with less typing. A house number and the first few letters of the street are enough.
+- Results show sooner and with less typing. A house number and the first few letters of the street are enough near any place in your trip or recent searches.
 - Newer neighborhoods come up, along with streets typed with the wrong type or one letter off.
 - When a number can't be found in the town you typed, the street or the town comes up and says so, instead of a house somewhere else.
 - Street types are written out: Street, Avenue, Boulevard.

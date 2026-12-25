@@ -318,7 +318,10 @@ export class App {
       const i = +slot.dataset.search!, p = this.trip.points[i], first = i === 0, last = i === this.trip.points.length - 1;
       slot.replaceWith(searchBox({
         services: this.env.services, value: p?.name, here: first, label: first ? 'Start' : last ? 'Destination' : 'Stop on the way', placeholder: first ? 'Start from' : last ? 'Where to?' : 'Stop on the way',
-        near: () => this.trip.points.find((x, k) => x && k !== i) ?? loadRecents()[0],
+        near: () => {
+          const other = this.trip.points.find((x, k) => x && k !== i) ?? loadRecents()[0];
+          return other && { lat: other.lat, lon: other.lon, also: [...(p ? [p] : []), ...this.trip.points.filter((x) => !!x), ...loadRecents()].map(({ lat, lon }) => ({ lat, lon })) };
+        },
         pick: (place) => { this.editing = undefined; addRecent(place); this.fitNext = true; this.change((t) => { t.points[i] = point(place, p ? { dwell: p.dwell, chargeTo: p.chargeTo } : {}); }, true); this.nextEmpty(); },
         cancel: p ? () => { if (this.editing === p.key) { this.editing = undefined; this.list(true); } } : undefined,
       }));

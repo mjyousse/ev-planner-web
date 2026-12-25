@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { distanceKm } from '../src/engine/geo';
 import { appleLink, googleLinks, type NavStop } from '../src/links';
-import { houseNumber, mergePlaces, missed, parseCensus, parsePhoton, parseStreets, tileSpot } from '../src/services/live';
+import { houseNumber, mergePlaces, missed, parseCensus, parsePhoton, parseStreets, spread, tileSpot } from '../src/services/live';
 import { decodePolyline6, leftOver, mergeTolls, osrmRoute, parseOsrm, parseTolls, parseValhalla, pickAvoiding, roadName } from '../src/services/osrm';
 import { statesAlong } from '../src/services/feed';
 import type { Leg } from '../src/services/net';
@@ -51,6 +51,10 @@ describe('finding an address', () => {
     const f = (name: string, city: string) => ({ properties: { name, city, state: 'Texas', postcode: '78701' }, geometry: { coordinates: [-97.7, 30.2] } });
     expect(parseStreets({ features: [f('Main Street', 'Austin'), f('Main Street', 'Austin'), f('Main Street', 'Manor')] }).map((x) => x.city)).toEqual(['Austin', 'Manor']);
     expect(mergePlaces([{ name: 'a', detail: '', lat: 30, lon: -97 }, { name: 'b', detail: '', lat: 30.0005, lon: -97 }, { name: 'c', detail: '', lat: 30.1, lon: -97 }]).map((x) => x.name)).toEqual(['a', 'c']);
+  });
+  it('looks around the other end of the trip and home, each once', () => {
+    const [a, b, c, d] = [[41.9, -87.6], [30.3, -97.7], [30.35, -97.6], [35, -90]].map(([lat, lon]) => ({ lat, lon }));
+    expect(spread([a, b, c, a, d])).toEqual([a, b, d]);
   });
   it('counts the typed words an answer is missing', () => {
     const p = { name: '500 S Buena Vista St', detail: 'Burbank, CA 91521', lat: 0, lon: 0 };

@@ -4,7 +4,7 @@ import { esc } from '../format';
 import { icon } from './look';
 
 /** A search box with a list under it. Arrow keys, Enter and Escape work like people expect. */
-export function searchBox(o: { services: Services; label: string; placeholder: string; value?: string; near?: () => { lat: number; lon: number } | undefined; here?: boolean; pick: (p: Place) => void; cancel?: () => void }): HTMLElement {
+export function searchBox(o: { services: Services; label: string; placeholder: string; value?: string; near?: () => Parameters<Services['search']>[1]; here?: boolean; pick: (p: Place) => void; cancel?: () => void }): HTMLElement {
   const box = document.createElement('div');
   const id = `s${Math.random().toString(36).slice(2, 8)}`;
   box.className = 'search';

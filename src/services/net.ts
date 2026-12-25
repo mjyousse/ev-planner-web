@@ -24,7 +24,8 @@ export interface Services {
   /** The road through every point in order, one leg per gap. With two points and `alternatives`, other ways too. */
   route(points: LatLon[], o: { avoid: Avoid; alternatives: boolean; quick: boolean; signal?: AbortSignal }): Promise<Leg[][]>;
   /** `final` is set when Enter was pressed, not while someone is still typing. */
-  search(q: string, near: LatLon | undefined, signal: AbortSignal, final?: boolean): Promise<Place[]>;
+  /** Looks around `near` first. `also` holds other places the driver uses, such as home when `near` is the destination. */
+  search(q: string, near: (LatLon & { also?: LatLon[] }) | undefined, signal: AbortSignal, final?: boolean): Promise<Place[]>;
   nameOf(p: LatLon): Promise<Place>;
   /** Puts a saved address's street name right, if the official record has it differently. */
   rename?(p: Place): Promise<Place>;

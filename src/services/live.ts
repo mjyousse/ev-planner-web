@@ -62,7 +62,7 @@ export const houseNumber = (q: string) => /^\s*(\d+[a-z]?(?:-\d+)?)\s+(?!eleven\
  * come from the Census Bureau, which has the number range of nearly every block in the country. Everything else comes
  * from the open map, which is missing many house numbers.
  */
-async function findPlaces(q: string, near: LatLon | undefined, signal: AbortSignal, final = false): Promise<Place[]> {
+async function findPlaces(q: string, near: (LatLon & { also?: LatLon[] }) | undefined, signal: AbortSignal, final = false): Promise<Place[]> {
   const quiet = <T>(p: Promise<T>, none: T) => p.catch(() => { signal.throwIfAborted(); return none; });
   const towns = await quiet(liveTowns() as Promise<TownList | undefined>, undefined);
   const last = async (some: Place[]) => (some.length || !(final || /^\s*\d{5}\s*$/.test(q)) ? some : quiet(nominatim(q, signal), []));
@@ -77,7 +77,7 @@ async function findPlaces(q: string, near: LatLon | undefined, signal: AbortSign
   const [number, rest] = house, end = towns?.endOf(q);
   const names = new StreetNames(liveSquare, (p) => towns?.nearest(p)?.t[0]);
   // The official record comes first. It has most house numbers, new ones too, and the name each street really has.
-  const own = await quiet(names.find(number, end ? end.street.replace(/^\s*\S+\s+/, '') : rest, end ? end.towns.slice(0, 2).map((t) => ({ lat: t[2], lon: t[3], town: t[0], state: t[1] })) : near ? [near] : []), []);
+  const own = await quiet(names.find(number, end ? end.street.replace(/^\s*\S+\s+/, '') : rest, end ? end.towns.slice(0, 2).map((t) => ({ lat: t[2], lon: t[3], town: t[0], state: t[1] })) : near ? spread([near, ...(near.also ?? [])]) : []), []);
   signal.throwIfAborted();
   const sure = own.filter((x) => x.off < 1).map((x) => x.place);
   if (sure.length && !own[0].lone) return Promise.all(sure.map((p, i) => (i < 3 ? fuller(p, signal) : p)));
@@ -106,6 +106,9 @@ async function findPlaces(q: string, near: LatLon | undefined, signal: AbortSign
   const loose = alike.slice(0, 4).map((s): Place => ({ name: s.street, detail: `${s.city}, ${s.state}. Couldn’t find number ${number}, so this is the street`, lat: s.lat, lon: s.lon }));
   return mergePlaces([...loose, ...(end?.towns ?? []).slice(0, 3).map((t) => ({ ...townPlace(t), detail: `${townPlace(t).detail}. Couldn’t find that address, so this is the town` }))]).slice(0, 7);
 }
+
+/** The first three places that are well apart. */
+export const spread = (list: LatLon[]) => list.filter((p, i) => list.findIndex((o) => distanceKm(o, p) < 20) === i).slice(0, 3);
 
 /** A few official records leave off "Street" or "Road". The Census Bureau fills that in. */
 async function fuller(p: Place, signal: AbortSignal): Promise<Place> {
