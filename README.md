@@ -20,7 +20,7 @@ Pick a start and a destination and it plans the charging stops. Then change it w
 - **Pull the road** on the map to drive through somewhere else. On a phone, hold the road for a moment first.
 - **Drag a row** in the list to change the order of your stops. The sign shows how much longer or cheaper it gets while you hold it. The arrow keys work too.
 - **Drag a place** on the map to move it, or **drag a charging sign** onto another charger to use that one.
-- **Pull the end of a green block** in the trip bar to charge longer or shorter there.
+- **Pull the end of a gold block** in the trip bar to charge longer or shorter there.
 - **Undo and redo** anything.
 
 It compares the cheapest and the fastest stops, picks among several roads, and adds one of its own that goes by the best chargers. It counts hills, the forecast for the hour you pass each place, real speeds, your car's charging curve and the price at that time of day. It marks toll roads, estimates what they cost from published rates, and says how much longer it takes to avoid them.

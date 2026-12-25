@@ -1,8 +1,8 @@
 /**
- * The look in one place, shared with the phone apps' design: highway sign green and Overpass lettering. The route is one
- * plain line. Colors for the page itself are CSS variables in style.css.
+ * The look in one place, shared with the phone apps' design: navy highway signs, a blue road, gold for
+ * charging and Overpass lettering. Colors for the page itself are CSS variables in style.css.
  */
-export const ROUTE = '#2BCE7A';
+export const ROUTE = { light: '#2E7BFF', dark: '#4C92FF' };
 
 const P: Record<string, string> = {
   bolt: '<path d="M13 2 5 14h6l-1 8 9-13h-6z" fill="currentColor" stroke-width="1"/>',

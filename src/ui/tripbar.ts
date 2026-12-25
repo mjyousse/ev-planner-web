@@ -13,7 +13,7 @@ export interface BarEvents {
   charge(stop: number, soc: number, done: boolean): void;
 }
 
-/** The whole trip to scale by time: dark is driving, green is charging, blue is a stay. Pull the end of a charge to change it. */
+/** The whole trip to scale by time: blue is driving, gold is charging, gray is a stay. Pull the end of a charge to change it. */
 export class TripBar {
   private t?: BarTrip;
   private holding = false;

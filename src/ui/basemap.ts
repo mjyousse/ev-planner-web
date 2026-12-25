@@ -2,8 +2,8 @@ import type { StyleSpecification } from 'maplibre-gl';
 
 /** The map's own colors, drawn over OpenFreeMap's free tiles. Quiet on purpose, so the route is the loudest thing on it. */
 export interface MapInk { land: string; water: string; park: string; town: string; road: string; major: string; edge: string; border: string; text: string; halo: string }
-export const LIGHT: MapInk = { land: '#E9EDE4', water: '#BFD8DC', park: '#D5E2CB', town: '#E1E3D8', road: '#FFFFFF', major: '#FBE3AE', edge: '#C9CDBF', border: '#A9B0A2', text: '#2B332C', halo: '#F3F5EF' };
-export const DARK: MapInk = { land: '#121815', water: '#17303A', park: '#17241B', town: '#1A211D', road: '#2A332D', major: '#5A4C2A', edge: '#0E1310', border: '#45504A', text: '#C5CDC6', halo: '#0E1310' };
+export const LIGHT: MapInk = { land: '#E8ECF2', water: '#C5DCF0', park: '#D3E4D3', town: '#DDE3EC', road: '#FFFFFF', major: '#CBD4E1', edge: '#B4C0D0', border: '#98A5B8', text: '#28313F', halo: '#F4F6FA' };
+export const DARK: MapInk = { land: '#10161F', water: '#12263C', park: '#15251F', town: '#18202B', road: '#283241', major: '#3E4B60', edge: '#0A0E16', border: '#596679', text: '#C3CBD8', halo: '#0A0E16' };
 
 const grow = (...stops: [number, number][]) => ['interpolate', ['exponential', 1.4], ['zoom'], ...stops.flat()] as any;
 const name = ['coalesce', ['get', 'name_en'], ['get', 'name:latin'], ['get', 'name']] as any;

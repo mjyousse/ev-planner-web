@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 (2026-12-25)
+
+**Blue and gold**
+- New colors in light and dark, the same ones the iPhone and Android apps are moving to. Each color has one job: navy signs, a blue road, gold for charging, purple for tolls and red for warnings.
+- The trip bar shows driving in blue and charging in gold.
+- The map underneath is cooler and grayer, so gold always means a charging stop and not a freeway.
+- The site's icon matches.
+
 ## 0.8.2 (2026-12-25)
 
 **Comparing roads**

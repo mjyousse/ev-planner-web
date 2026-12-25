@@ -95,13 +95,13 @@ export class MapView {
     const w = (add: number) => ['interpolate', ['linear'], ['zoom'], 4, 3.5 + add, 10, 6 + add] as any;
     m.addLayer({ id: 'chargers', type: 'circle', source: 'chargers', minzoom: 5.2, paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['case', ['get', 'near'], 2.4, 1.3], 10, ['case', ['get', 'near'], 7, 4.5]] as any,
-      'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark ? '#0E1310' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
-    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark ? '#7C8A81' : '#87928A', 'line-width': 4, 'line-opacity': 0.75 } });
+      'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark ? '#0A0E16' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
+    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark ? '#7E8CA1' : '#8793A5', 'line-width': 4, 'line-opacity': 0.75 } });
     m.addLayer({ id: 'others-hit', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#000', 'line-width': 22, 'line-opacity': 0 } });
-    m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#04120B' : '#0A3B25', 'line-width': w(3.5) } });
-    m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': ROUTE, 'line-width': w(0) } });
+    m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#0A2860' : '#0A3480', 'line-width': w(3.5) } });
+    m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? ROUTE.dark : ROUTE.light, 'line-width': w(0) } });
     m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
-    m.addLayer({ id: 'rubber', type: 'line', source: 'rubber', layout: round, paint: { 'line-color': dark ? '#F2F4F1' : '#0F1512', 'line-width': 2.5, 'line-dasharray': [1.5, 2] } });
+    m.addLayer({ id: 'rubber', type: 'line', source: 'rubber', layout: round, paint: { 'line-color': dark ? '#F1F4F9' : '#0D1420', 'line-width': 2.5, 'line-dasharray': [1.5, 2] } });
     m.addLayer({ id: 'hit', type: 'line', source: 'hit', layout: round, paint: { 'line-color': '#000', 'line-width': 26, 'line-opacity': 0 } });
   }
 
@@ -112,7 +112,7 @@ export class MapView {
   private dots() {
     this.when(() => this.set('chargers', this.stations.filter((s) => this.usable.has(s.id)).map((s) => {
       const p = comparePrice(s);
-      const color = s.price.source === 'estimate' ? '#8A948D' : p < 0.4 ? '#17A35C' : p < 0.55 ? '#C98A12' : '#C2452D';
+      const color = s.price.source === 'estimate' ? '#8793A5' : p < 0.4 ? '#17A35C' : p < 0.55 ? '#C98A12' : '#C0341D';
       return { type: 'Feature', properties: { id: s.id, color, near: this.near.has(s.id) }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } };
     })));
   }
@@ -170,7 +170,7 @@ export class MapView {
     this.place(points.filter((p): p is TripPoint => !!p), undefined, points);
   }
 
-  /** When there is no plan: green as far as the car gets, then gray. */
+  /** When there is no plan: blue as far as the car gets, then gray. */
   gap(coords: [number, number][], reachKm: number) {
     let km = 0, i = 1;
     for (; i < coords.length && km < reachKm; i++) km += fastDistanceKm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
