@@ -44,6 +44,9 @@ describe('official street names', () => {
     const [wrong] = await names.find('7721', 'marlow rd', [here]);
     expect(wrong).toMatchObject({ off: 1, place: { name: '7721 Marlow Street' } });
     expect((await names.find('7721', 'marlwo', [here]))[0].place.name).toBe('7721 Marlow Street');
+    // The other side of the metro is found too, but not the next one.
+    expect((await names.find('7721', 'marl', [{ lat: 30.35, lon: -97.7 }]))[0].place.name).toBe('7721 Marlow Street');
+    expect(await names.find('7721', 'marl', [{ lat: 30.35, lon: -98.4 }])).toEqual([]);
     expect(await names.find('9', 'marlow', [here])).toEqual([]);
     expect(await names.find('7721', 'oak', [here])).toEqual([]);
     expect((await names.find('15', 'quill', [here]))[0].place.detail).toBe('Nearville, TX');

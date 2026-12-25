@@ -116,7 +116,13 @@ export class StreetNames {
   async find(number: string, typed: string, where: (LatLon & { town?: string; state?: string })[]): Promise<Found[]> {
     const house = digits(number), said = plain(typed);
     if (!said.length || !(house > 0)) return [];
-    const spots = where.slice(0, 4), loaded = await Promise.all(spots.map((p) => this.around(p, 12)));
+    const near = await this.within(12, number, house, said, where);
+    // The far side of a big metro is worth a second look, but only when nothing closer fits.
+    return near.length ? near : this.within(30, number, house, said, where);
+  }
+
+  private async within(km: number, number: string, house: number, said: string[], where: (LatLon & { town?: string; state?: string })[]): Promise<Found[]> {
+    const spots = where.slice(0, 4), loaded = await Promise.all(spots.map((p) => this.around(p, km)));
     const all = [...new Set(loaded.flatMap((l, i) => l.filter((s) => !spots[i].state || s.state === spots[i].state)))];
     const far = (at: LatLon) => Math.min(...spots.map((p, i) => fastDistanceKm(p.lat, p.lon, at.lat, at.lon) + i * 15));
     for (const loose of [false, true]) {
@@ -207,7 +213,7 @@ export const liveSquare: Squares = (row, col) => {
     })();
     loaded.set(key, got);
     got.catch(() => loaded.delete(key));
-    if (loaded.size > 24) loaded.delete(loaded.keys().next().value!);
+    if (loaded.size > 60) loaded.delete(loaded.keys().next().value!);
   }
   return got;
 };
