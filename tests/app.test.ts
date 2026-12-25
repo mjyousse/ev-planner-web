@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('maplibre-gl', () => ({ default: { Map: class { constructor() { throw new Error('no WebGL here'); } }, Marker: class {}, NavigationControl: class {}, LngLatBounds: class {} } }));
 
-import { App, tidy } from '../src/app';
+import { App, gapText, tidy } from '../src/app';
+import { farthest } from '../src/ui/map';
 import { PAGE } from '../src/page';
 import { point, type Trip } from '../src/store';
 import { offline } from './helpers';
@@ -70,6 +71,53 @@ describe('the page', () => {
     expect(names(app)).toEqual(['Miami', 'Atlanta', 'Orlando', 'Charlotte']);
     click('#redo');
     expect(names(app)).toEqual(['Miami', 'Orlando', 'Atlanta', 'Charlotte']);
+  });
+
+  it('lists a dragged road next to the suggested one, and switches both ways without planning again', async () => {
+    await open(['Miami', 'Atlanta']);
+    const first = app.planned!, was = first.roads[first.road], a = app as any;
+    expect(document.querySelector('#sign dl')!.textContent).toMatch(/Total distance[\d,]+ mi.*Total time/s);
+    expect(document.querySelector('.versus')).toBeNull();
+    const at = await city('Tallahassee') ?? await city('Tampa');
+    a.bend(0, at, true);
+    await new Promise((r) => setTimeout(r, 20));
+    await settled(app);
+    const mine = app.planned!, km = mine.roads[mine.road].km;
+    expect(km).toBeGreaterThan(was.km);
+    expect(document.querySelector('.versus')!.textContent).toMatch(/mi longer.* than /);
+    expect(document.querySelector('.roads [aria-pressed=true] b')!.textContent).toBe('Your road');
+    const other = document.querySelector<HTMLElement>('[data-act=other]')!;
+    expect(other.textContent).toMatch(/−\d+ mi/);
+    other.click();
+    expect(app.planned).toBe(first);
+    expect(names(app)).toEqual(['Miami', 'Atlanta']);
+    const back = document.querySelector<HTMLElement>('[data-act=other]')!;
+    expect(back.textContent).toContain('Your road');
+    back.click();
+    expect(app.planned).toBe(mine);
+    expect(app.trip.points[1]?.via).toBe(true);
+    // A new destination leaves nothing to compare with until it's planned.
+    click('#undo'); click('#undo');
+    await settled(app);
+    expect(names(app)).toEqual(['Miami', app.trip.points[1]!.name, 'Atlanta']);
+  });
+
+  it('works out the suggested road for a trip that arrives already bent', async () => {
+    await open(['Miami', 'Atlanta']);
+    const a = app as any, via = { ...point(await city('Tampa')), via: true };
+    a.base = undefined;
+    app.change((t: Trip) => { t.points.splice(1, 0, via); });
+    await settled(app);
+    for (let i = 0; i < 200 && !document.querySelector('.versus'); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(document.querySelector('.versus')).not.toBeNull();
+  });
+
+  it('says a difference in words and signs, and finds where two roads part', () => {
+    expect(gapText({ km: 40, minutes: 31, cost: -2.1 }, true)).toBe('+25 mi, +31 min, −$2.10');
+    expect(gapText({ km: 0.1, minutes: 0.2, cost: 0 }, true)).toBe('About the same');
+    const straight = Array.from({ length: 101 }, (_, i) => [-97 + i / 50, 30] as [number, number]), bow = straight.map(([x, y], i) => [x, y + Math.sin((i / 100) * Math.PI)] as [number, number]);
+    expect(farthest(bow, straight)![0]).toBeCloseTo(-96, 1);
+    expect(farthest(straight, straight)).toBeUndefined();
   });
 
   it('moves a row with the arrow keys, and finds the shortest order', async () => {

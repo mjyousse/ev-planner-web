@@ -17,16 +17,31 @@ export interface MapEvents {
   openStop(id: number): void;
   tapMap(at: LatLon, screen: { x: number; y: number }): void;
   hoverRoad(km: number | undefined): void;
+  /** Another road was clicked, by the id it came with. */
+  pickRoad(id: string): void;
   /** Somewhere new came into view. Corners of what shows, only when zoomed in enough to care about chargers. */
   look(points: LatLon[]): void;
 }
 
+/** A road that isn't chosen, with what its label says. */
+export interface OtherRoad { id: string; coords: [number, number][]; miles: string; time: string }
+
 const NONE: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 const line = (coordinates: [number, number][], properties: Record<string, unknown> = {}): GeoJSON.Feature => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates } });
+
+/** The spot on a road farthest from the chosen one and from labels already placed. None when they run together. */
+export function farthest(road: [number, number][], chosen: [number, number][], taken: [number, number][] = []): [number, number] | undefined {
+  const thin = (c: [number, number][], n: number) => { const step = Math.max(1, Math.floor(c.length / n)); return c.filter((_, i) => i % step === 0); };
+  const near = thin(chosen, 500), gap = ([x, y]: [number, number], to: [number, number][]) => to.reduce((d, [a, b]) => Math.min(d, fastDistanceKm(y, x, b, a)), Infinity);
+  let best: [number, number] | undefined, far = 2;
+  for (const p of thin(road, 90)) { const d = Math.min(gap(p, near), gap(p, taken)); if (d > far) { far = d; best = p; } }
+  return best;
+}
 
 export class MapView {
   readonly map?: MLMap;
   private pins: maplibregl.Marker[] = [];
+  private labels: maplibregl.Marker[] = [];
   private ghost?: maplibregl.Marker;
   private spot?: maplibregl.Marker;
   private stations: Station[] = [];
@@ -82,6 +97,7 @@ export class MapView {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['case', ['get', 'near'], 2.4, 1.3], 10, ['case', ['get', 'near'], 7, 4.5]] as any,
       'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark ? '#0E1310' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
     m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark ? '#7C8A81' : '#87928A', 'line-width': 4, 'line-opacity': 0.75 } });
+    m.addLayer({ id: 'others-hit', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#000', 'line-width': 22, 'line-opacity': 0 } });
     m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#04120B' : '#0A3B25', 'line-width': w(3.5) } });
     m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': ROUTE, 'line-width': w(0) } });
     m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
@@ -103,15 +119,14 @@ export class MapView {
 
   // The trip
 
-  private last?: [TripPoint[], Road[], number, TripPlan];
-  show(points: TripPoint[], roads: Road[], chosen: number, plan: TripPlan) {
-    this.last = [points, roads, chosen, plan];
-    const road = roads[chosen];
+  private last?: [TripPoint[], Road, TripPlan, OtherRoad[]];
+  show(points: TripPoint[], road: Road, plan: TripPlan, others: OtherRoad[]) {
+    this.last = [points, road, plan, others];
     this.road = road;
     this.near = new Set(road.nearby.map((c) => c.id));
     this.dots();
     this.when(() => {
-      this.set('others', roads.filter((_, i) => i !== chosen).map((r) => line(r.coords)));
+      this.set('others', others.map((o) => line(o.coords, { id: o.id })));
       this.set('ribbon', [line(road.coords)]);
       this.set('tolls', (road.tolls ?? []).flatMap((t) => t.pieces.map((p) => line(p))));
       this.set('hit', [line(road.coords)]);
@@ -119,9 +134,37 @@ export class MapView {
       this.map!.setPaintProperty('ribbon', 'line-opacity', 1);
     });
     if (!this.holding) this.place(points, plan);
+    this.label(others, road.coords);
+  }
+
+  /** Miles and time on each other road, where it is farthest from the chosen one. Clicking takes that road. */
+  private label(others: OtherRoad[], chosen: [number, number][]) {
+    this.labels.splice(0).forEach((l) => l.remove());
+    const spots: [number, number][] = [];
+    for (const o of others) {
+      const at = this.map && farthest(o.coords, chosen, spots);
+      if (!at) continue;
+      spots.push(at);
+      const el = document.createElement('button');
+      el.type = 'button'; el.className = 'road-tag';
+      el.innerHTML = `<b>${esc(o.miles)}</b><span>${esc(o.time)}</span>`;
+      el.setAttribute('aria-label', `Take this road instead: ${o.miles}, ${o.time}`);
+      el.title = 'Take this road instead';
+      el.addEventListener('click', (e) => { e.stopPropagation(); this.on.pickRoad(o.id); });
+      this.labels.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(at).addTo(this.map!));
+    }
+  }
+
+  /** Says something next to the pin or the piece of road being held. */
+  tell(text: string) {
+    const held = this.map?.getContainer().querySelector<HTMLElement>('.pin.held');
+    if (!held) return;
+    const el = held.querySelector<HTMLElement>('.say') ?? held.appendChild(Object.assign(document.createElement('span'), { className: 'say' }));
+    el.textContent = text;
   }
 
   clear(points: (TripPoint | null)[]) {
+    this.label([], []);
     this.last = undefined; this.road = undefined; this.near = new Set(); this.dots();
     this.when(() => { for (const s of ['others', 'ribbon', 'tolls', 'hit', 'rubber']) this.set(s, []); });
     this.place(points.filter((p): p is TripPoint => !!p), undefined, points);
@@ -155,7 +198,7 @@ export class MapView {
       const at = () => { const l = marker.getLngLat(); return { lat: l.lat, lon: l.lng }; };
       marker.on('dragstart', () => { this.holding = true; el.classList.add('held'); });
       marker.on('drag', () => this.on.movePoint(i, at(), false));
-      marker.on('dragend', () => { this.holding = false; el.classList.remove('held'); this.on.movePoint(i, at(), true); });
+      marker.on('dragend', () => { this.holding = false; el.classList.remove('held'); el.querySelector('.say')?.remove(); this.on.movePoint(i, at(), true); });
       this.pins.push(marker);
     });
     plan?.stops.forEach((s, i) => {
@@ -262,13 +305,17 @@ export class MapView {
     m.on('touchstart', 'hit', grab);
     m.on('mousemove', 'hit', (e) => { if (this.holding) return; m.getCanvas().style.cursor = 'grab'; const km = kmAt(ll(e)); this.on.hoverRoad(km); });
     m.on('mouseleave', 'hit', () => { m.getCanvas().style.cursor = ''; this.on.hoverRoad(undefined); });
+    m.on('mousemove', 'others-hit', (e) => { if (!this.holding && !m.queryRenderedFeatures(e.point, { layers: ['hit'] }).length) m.getCanvas().style.cursor = 'pointer'; });
+    m.on('mouseleave', 'others-hit', () => { m.getCanvas().style.cursor = ''; });
     m.on('mouseenter', 'chargers', () => { m.getCanvas().style.cursor = 'pointer'; });
     m.on('mouseleave', 'chargers', () => { m.getCanvas().style.cursor = ''; });
     m.on('click', (e) => {
       if (Date.now() - this.justDragged < 250) return;
       const id = this.over(e.point, ['chargers'], 6);
       const s = id != null ? this.stations.find((x) => x.id === id) : undefined;
-      if (s) this.on.openCharger(s); else this.on.tapMap(ll(e), { x: e.point.x, y: e.point.y });
+      if (s) { this.on.openCharger(s); return; }
+      const other = this.ready && !m.queryRenderedFeatures(e.point, { layers: ['hit'] }).length ? m.queryRenderedFeatures(e.point, { layers: ['others-hit'] })[0]?.properties?.id : undefined;
+      if (other) this.on.pickRoad(other); else this.on.tapMap(ll(e), { x: e.point.x, y: e.point.y });
     });
   }
   private justDragged = 0;

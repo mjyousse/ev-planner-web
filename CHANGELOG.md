@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.2 (2026-12-25)
+
+**Comparing roads**
+- Total distance and total time are the first two figures on the green sign.
+- Every road in the list shows its miles, time and cost, and how much each differs from the one you're on.
+- Other roads on the map carry a label with their miles and time. Click the label or the gray line to switch to that road.
+- While you drag the road or a pin, it shows the extra miles, time and cost next to your cursor, and the road as it was stays on the map.
+- After you drag, your road is listed next to the suggested ones, and the sign says how much longer or shorter it is. Switch back and forth without planning again.
+
 ## 0.8.1 (2026-12-25)
 
 **Avoid tolls, highways and ferries**
