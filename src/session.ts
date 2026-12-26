@@ -5,6 +5,7 @@ import type { Charger, Station } from './engine/pricing';
 import { applyElevation, applyWeather, cellCenter, cellKey, clockSteps, joinLegs, legPoints, spread, type LegPoints } from './engine/road';
 import { hopKey, KM_PER_MILE, type Caution, type CheaperPick, type TripOptions } from './engine/trip';
 import { estimateTolls, type TollEstimate } from './engine/tolls';
+import { SPEEDS } from './engine/speed';
 import type { FeedSource } from './services/feed';
 import { RouteError, type HourlyWeather, type Left, type Leg, type Services, type TollRoad } from './services/net';
 import { vehicleOf, type Settings, type Trip, type TripPoint } from './store';
@@ -21,6 +22,8 @@ export interface Road {
   pick?: CheaperPick;
   cautions: Caution[];
   nearby: Charger[];
+  /** Set when this road needs slower chargers than asked for: the speed it settled for. */
+  usedKW?: number;
   zones: [number, string][];
   shifts: [number, number][];
   /** Undefined until looked up, and when the lookup failed. */
@@ -44,8 +47,13 @@ export interface Planned {
   final: boolean;
   notes: string[];
   options: TripOptions;
+  /** Set when keeping to the charger speed asked for would only work by going this much farther. */
+  speedDetourKm?: number;
   feedDate?: string;
 }
+
+/** Extra time a road may take to keep to the charger speed asked for: a quarter, and never over two hours. */
+const worthIt = (minutes: number, quickest: number) => minutes <= quickest + Math.min(quickest * 0.25, 120);
 
 /** The stops shown for a road: the cheap ones when they are worth it, else the fast ones. */
 export const tollOf = (r: Road) => r.tollCost?.total ?? 0;
@@ -62,7 +70,10 @@ export function bestRoad(roads: Road[], mode: Trip['mode'], s: Pick<Settings, 's
   const quickest = Math.min(...roads.map((r) => r.fastest.totalMinutes));
   const money = (r: Road) => { const p = planOf(r, mode); return p.totalCost + tollOf(r) + ((p.totalKm + p.detourKm) / KM_PER_MILE) * s.operatingCostPerMile + risk(p) * 0.25 + (s.cheapestMaxExtra && p.totalMinutes - quickest > s.cheapestMaxExtra + 1 ? 1e6 : 0); };
   const score = mode === 'fastest' ? time : money;
-  return roads.reduce((b, r, i) => (score(r) < score(roads[b]) - 1e-6 ? i : b), 0);
+  // A road that keeps to the charger speed asked for goes first, unless it takes far longer than one that doesn't.
+  const speed = (r: Road) => r.usedKW ?? Infinity, near = roads.filter((r) => worthIt(r.fastest.totalMinutes, quickest)), most = Math.max(...near.map(speed));
+  const fit = roads.map((r) => near.includes(r) && speed(r) === most);
+  return roads.reduce((b, r, i) => (fit[i] && (b < 0 || score(r) < score(roads[b]) - 1e-6) ? i : b), -1);
 }
 
 export class NoWayError extends Error {
@@ -72,6 +83,8 @@ export class NoWayError extends Error {
 }
 
 interface CachedLeg { leg: Leg; pts: LegPoints; climbed: boolean }
+/** A road picked for its chargers. `strict` when it was looked up to keep to the charger speed asked for. */
+interface Better { extra: Map<number, LatLon[]>; roads: CachedLeg[][]; strict?: boolean }
 
 const legKey = (a: LatLon, b: LatLon, avoid: string) => `${a.lat.toFixed(4)},${a.lon.toFixed(4)}>${b.lat.toFixed(4)},${b.lon.toFixed(4)}|${avoid}`;
 const DAY = 86_400_000;
@@ -291,7 +304,7 @@ export class Session {
     const early = o.quick ? undefined : this.loadStates(this.feed.states(points));
     let roads = await this.roads(points, s, !!o.quick, o.signal);
     o.signal?.throwIfAborted();
-    const notes: string[] = [], wayNotes: string[] = [], direct = roads[0], known: Record<string, number>[] = points.slice(1).map(() => ({}));
+    const notes: string[] = [], wayNotes: string[] = [], far: { km?: number } = {}, direct = roads[0], known: Record<string, number>[] = points.slice(1).map(() => ({}));
     let extra = new Map<number, LatLon[]>();
     const every = (list: CachedLeg[][]) => list.flatMap((legs) => legs.flatMap((l) => l.pts.points));
     if (!o.quick) {
@@ -300,33 +313,41 @@ export class Session {
       if (failed.length) notes.push(`The charger list didn’t load for ${[...new Set(failed)].join(', ')}, so stops there are missing. Try again in a minute.`);
       o.signal?.throwIfAborted();
     }
-    const answer = (list: Road[], final: boolean): Planned => ({ points, roads: list, road: trip.road >= 0 && trip.road < list.length ? trip.road : bestRoad(list, trip.mode, s), leaveAt, final, notes: [...plainNote(list, s), ...wayNotes, ...notes], options, feedDate: this.feedDate });
+    const answer = (list: Road[], final: boolean): Planned => ({ points, roads: list, road: trip.road >= 0 && trip.road < list.length ? trip.road : bestRoad(list, trip.mode, s), leaveAt, final, notes: [...plainNote(list, s), ...wayNotes, ...notes], options, speedDetourKm: far.km, feedDate: this.feedDate });
 
     o.status?.('Working out the stops');
     let first = await this.solve(trip, points, extra, roads, s, leaveAt, options);
     o.signal?.throwIfAborted();
     let used = options;
     // Road services know nothing about chargers, so long trips also get a road picked for its chargers.
-    const placeKey = points.map((p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`).join('>') + JSON.stringify(s.avoid) + s.vehicleId + JSON.stringify(s.port);
+    const placeKey = points.map((p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`).join('>') + JSON.stringify([s.avoid, s.vehicleId, s.port, s.minKW, s.networks, s.maxPrice, s.skipDealers, trip.avoided]);
     let better = this.better.get(placeKey);
+    const settled = first.done.length && s.minKW ? Math.max(...first.done.map((r) => r.usedKW ?? Infinity)) : Infinity;
+    if (settled < Infinity && !better && !o.quick) {
+      o.status?.(`Looking for a road with ${s.minKW} kW chargers`);
+      const strict = { ...options, strict: true };
+      const found = await this.findAnotherWay(trip, points, direct, s, leaveAt, strict, [], points.slice(1).map(() => ({})), o, undefined, 4).catch(() => undefined);
+      o.signal?.throwIfAborted();
+      if (found) this.remember(placeKey, better = { extra: found.extra, roads: found.roads, strict: true });
+    }
     if (first.done.length && !better && !o.quick && weak(planOf(first.done[bestRoad(first.done, 'fastest', s)], 'fastest'))) {
       o.status?.('Looking for a road with better chargers');
-      better = await this.viaChargers(points, roads[0], s, options, trip.avoided, true, o.signal).catch(() => undefined);
+      better = await this.viaChargers(points, roads[0], s, settled < Infinity ? { ...options, minKW: settled } : options, trip.avoided, true, o.signal).catch(() => undefined);
       o.signal?.throwIfAborted();
       if (better?.roads.some((l) => l.some((c) => c.leg.plain))) better = undefined;
-      if (better) { this.better.set(placeKey, better); if (this.better.size > 12) this.better.delete(this.better.keys().next().value!); }
+      if (better) this.remember(placeKey, better);
     }
     const withBetter = async (list: Road[]) => {
       if (!better || !list.length) return list;
       const { done } = await this.solve(trip, points, better.extra, better.roads, s, leaveAt, options);
       for (const r of done) r.name = 'Best chargers';
       const quickest = Math.min(...list.map((r) => r.fastest.totalMinutes));
-      return [...list, ...done.filter((r) => r.fastest.totalMinutes < quickest * 1.12 && list.every((x) => Math.abs(x.km - r.km) > 4))].slice(0, 4);
+      return [...list, ...done.filter((r) => (r.fastest.totalMinutes < quickest * 1.12 || list.every((x) => (x.usedKW ?? Infinity) < (r.usedKW ?? Infinity))) && list.every((x) => Math.abs(x.km - r.km) > 4 || x.usedKW !== r.usedKW))].slice(0, 4);
     };
     first.done = await withBetter(first.done);
     if (!first.done.length) {
       if (o.quick) throw new NoWayError('Not enough chargers on this road', first.reach[0]);
-      const found = await this.findAnotherWay(trip, points, direct, s, leaveAt, options, wayNotes, known, o);
+      const found = await this.acrossGap(trip, points, direct, s, leaveAt, options, wayNotes, known, o, undefined, far);
       if (!found) throw await this.explain(first.reach, points, trip, roads, s, leaveAt, options);
       ({ first, roads, extra, used } = found);
     }
@@ -345,16 +366,22 @@ export class Session {
     const last = await this.solve(trip, points, extra, roads, s, leaveAt, used);
     last.done = await withBetter(last.done);
     o.signal?.throwIfAborted();
+    const ready = async (list: CachedLeg[][]) => { await Promise.all([this.climb(list), s.weather && !beyond ? this.forecast(every(list), leaveAt + longest * 60_000 * 1.3) : true]); };
+    if (better?.strict && last.done.length && last.done.every((r) => r.usedKW != null)) {
+      // Hills or cold broke the road that kept to the speed asked for, so look once more with them counted.
+      const found = await this.findAnotherWay(trip, points, direct, s, leaveAt, { ...options, strict: true }, [], points.slice(1).map(() => ({})), o, ready, 4).catch(() => undefined);
+      o.signal?.throwIfAborted();
+      if (found) { this.remember(placeKey, better = { extra: found.extra, roads: found.roads, strict: true }); last.done = await withBetter(last.done.filter((r) => r.name !== 'Best chargers')); }
+    }
     if (last.done.length) return answer(last.done, true);
     // Hills or cold used up the margin the first answer had.
-    const found = await this.findAnotherWay(trip, points, direct, s, leaveAt, options, wayNotes, known, o, async (list) => {
-      await Promise.all([this.climb(list), s.weather && !beyond ? this.forecast(every(list), leaveAt + longest * 60_000 * 1.3) : true]);
-    });
+    const found = await this.acrossGap(trip, points, direct, s, leaveAt, options, wayNotes, known, o, ready, far);
     if (!found) throw await this.explain(last.reach, points, trip, roads, s, leaveAt, options);
     return answer(found.first.done, true);
   }
 
-  private better = new Map<string, { extra: Map<number, LatLon[]>; roads: CachedLeg[][] }>();
+  private better = new Map<string, Better>();
+  private remember(key: string, way: Better) { this.better.set(key, way); if (this.better.size > 12) this.better.delete(this.better.keys().next().value!); }
   /** The road through the quickest chain of chargers, or undefined when that's the direct road anyway. */
   private async viaChargers(points: TripPoint[], direct: CachedLeg[], s: Settings, options: TripOptions, avoided: number[], fast: boolean, signal?: AbortSignal, known: Record<string, number>[] = [], margins: number[] = []) {
     // Every state the chain might want. Sampled closely and wide on long trips, since a missing state looks like a gap.
@@ -384,10 +411,40 @@ export class Session {
     return roads;
   }
 
+  /** Finds a way when the direct road has none, keeping as close to the charger speed asked for as makes sense. */
+  private async acrossGap(trip: Trip, points: TripPoint[], direct: CachedLeg[], s: Settings, leaveAt: number, options: TripOptions, notes: string[], known: Record<string, number>[], o: { signal?: AbortSignal; status?: (t: string) => void }, ready: ((roads: CachedLeg[][]) => Promise<void>) | undefined, far: { km?: number }) {
+    if (!options.minKW) return this.findAnotherWay(trip, points, direct, s, leaveAt, options, notes, known, o, ready);
+    type Way = NonNullable<Awaited<ReturnType<Session['findAnotherWay']>>>;
+    const length = (w: Way) => Math.min(...w.first.done.map((r) => r.km)), minutes = (w: Way) => Math.min(...w.first.done.map((r) => r.fastest.totalMinutes));
+    const at = async (minKW: number) => {
+      const said: string[] = [];
+      o.status?.(minKW ? `Looking for a way with ${minKW} kW chargers` : 'Looking for a way with more chargers');
+      const way = await this.findAnotherWay(trip, points, direct, s, leaveAt, { ...options, minKW, strict: !!minKW }, said, points.slice(1).map(() => ({})), o, ready, minKW ? 4 : undefined);
+      return way && { way, said };
+    };
+    far.km = undefined;
+    let pick = await at(options.minKW);
+    if (!pick || length(pick.way) > direct.reduce((a, c) => a + c.pts.km, 0) * 1.15) {
+      const asked = pick, any = await at(0);
+      if (any && asked && !worthIt(minutes(asked.way), minutes(any.way))) { far.km = length(asked.way) - length(any.way); pick = undefined; }
+      for (const kw of SPEEDS.filter((x) => x && x < options.minKW).reverse()) {
+        if (pick || !any) break;
+        const next = await at(kw);
+        if (next && worthIt(minutes(next.way), minutes(any.way))) pick = next;
+      }
+      pick ??= any;
+    }
+    if (!pick) return undefined;
+    notes.splice(0, notes.length, ...pick.said);
+    // Planned again with the speed that was asked for, so each road says what it had to settle for.
+    const used = { ...pick.way.used, minKW: options.minKW, strict: undefined }, first = await this.solve(trip, points, pick.way.extra, pick.way.roads, s, leaveAt, used);
+    return first.done.length ? { ...pick.way, first, used } : pick.way;
+  }
+
   /** The direct road can't be driven with these limits: look for a charger chain off it, then accept thinner margins. */
-  private async findAnotherWay(trip: Trip, points: TripPoint[], direct: CachedLeg[], s: Settings, leaveAt: number, options: TripOptions, notes: string[], known: Record<string, number>[], o: { signal?: AbortSignal; status?: (t: string) => void }, ready?: (roads: CachedLeg[][]) => Promise<void>) {
+  private async findAnotherWay(trip: Trip, points: TripPoint[], direct: CachedLeg[], s: Settings, leaveAt: number, options: TripOptions, notes: string[], known: Record<string, number>[], o: { signal?: AbortSignal; status?: (t: string) => void }, ready?: (roads: CachedLeg[][]) => Promise<void>, rounds = 8 + 2 * (points.length - 2)) {
     notes.length = 0;
-    o.status?.('Looking for a way with more chargers');
+    if (!options.strict) o.status?.('Looking for a way with more chargers');
     const thin = { ...options, minChargerArrivalSoC: Math.min(options.minChargerArrivalSoC, 5), targetArrivalSoC: Math.min(options.targetArrivalSoC, 5), maxChargeSoC: 100 };
     // The first chain is a guess from straight lines. When its road is longer than guessed, tell it the real lengths and
     // ask again, so it stops cutting through mountains and finds the interstate with chargers on it.
@@ -417,7 +474,7 @@ export class Session {
       return found;
     };
     let guess: (typeof ways)[number] | undefined, firstGuess: typeof guess;
-    for (let round = 0; round < 8 + 2 * (points.length - 2); round++) {
+    for (let round = 0; round < rounds; round++) {
       let way = await this.viaChargers(points, direct, usual, options, skip, false, o.signal, known, margins);
       o.signal?.throwIfAborted();
       if (!way) break;
@@ -434,7 +491,7 @@ export class Session {
       if (round || again) margins[short] -= 0.05;
     }
     if (!ways.length && guess && firstGuess) ways.push(...(await Promise.all([...new Set([firstGuess, guess])].map(asAsked))));
-    for (const used of [options, thin]) {
+    for (const used of options.strict ? [options] : [options, thin]) {
       for (const { extra, roads } of ways.slice(-3).reverse()) {
         const first = await this.solve(trip, points, extra, roads, s, leaveAt, used);
         if (first.done.length) {
@@ -445,6 +502,7 @@ export class Session {
         }
       }
     }
+    if (options.strict) return undefined;
     const none = new Map<number, LatLon[]>();
     const first = await this.solve(trip, points, none, [direct], s, leaveAt, thin);
     if (!first.done.length) return undefined;

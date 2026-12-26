@@ -2,6 +2,7 @@ import type { LatLon } from './engine/geo';
 import type { Plug } from './engine/plugs';
 import type { PinnedCharger } from './engine/planner';
 import { BUILT_INS, EV9_GTLINE, type VehicleProfile } from './engine/vehicles';
+import { snapSpeed } from './engine/speed';
 import type { Avoid, Place } from './services/net';
 
 /** A place in the trip. The first is the start and the last is the destination. `via` ones only bend the road. */
@@ -55,6 +56,7 @@ const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.st
 export const loadSettings = (): Settings => {
   const s = { ...DEFAULTS, ...read<Partial<Settings>>('evp.v5.settings') };
   if (!BUILT_INS.some((v) => v.id === s.vehicleId)) s.vehicleId = DEFAULTS.vehicleId;
+  s.minKW = snapSpeed(s.minKW);
   return s;
 };
 export const saveSettings = (s: Settings) => write('evp.v5.settings', s);
@@ -119,11 +121,11 @@ export function shorterOrder(points: TripPoint[], dist: (a: LatLon, b: LatLon) =
 /** The trip as a short text for a link. Names are kept so it reads the same on another device. */
 export function encodeTrip(t: Trip, s: Settings): string {
   const pts = t.points.filter((p): p is TripPoint => !!p).map((p) => [p.name, p.detail, +p.lat.toFixed(5), +p.lon.toFixed(5), p.dwell, p.chargeTo ?? 0, p.via ? 1 : 0]);
-  const v = { p: pts, s: t.startSoC, a: t.arriveSoC, l: t.leaveAt ?? 0, m: t.mode === 'fastest' ? 1 : 0, c: t.pinned.map((x) => [x.id, x.departSoC ?? 0]), x: t.avoided, v: s.vehicleId, n: [+s.avoid.tolls, +s.avoid.highways, +s.avoid.ferries] };
+  const v = { p: pts, s: t.startSoC, a: t.arriveSoC, l: t.leaveAt ?? 0, m: t.mode === 'fastest' ? 1 : 0, c: t.pinned.map((x) => [x.id, x.departSoC ?? 0]), x: t.avoided, v: s.vehicleId, n: [+s.avoid.tolls, +s.avoid.highways, +s.avoid.ferries], k: s.minKW };
   return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(v)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function decodeTrip(text: string): { trip: Trip; vehicleId?: string; avoid?: Avoid } | undefined {
+export function decodeTrip(text: string): { trip: Trip; vehicleId?: string; avoid?: Avoid; minKW?: number } | undefined {
   try {
     const raw = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
     const v = JSON.parse(new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0))));
@@ -136,6 +138,7 @@ export function decodeTrip(text: string): { trip: Trip; vehicleId?: string; avoi
     return {
       vehicleId: BUILT_INS.some((b) => b.id === v.v) ? v.v : undefined,
       avoid: Array.isArray(v.n) ? { tolls: !!v.n[0], highways: !!v.n[1], ferries: !!v.n[2] } : undefined,
+      minKW: typeof v.k === 'number' ? snapSpeed(v.k) : undefined,
       trip: { ...newTrip(), points, startSoC: num(v.s, 5, 100, 90), arriveSoC: num(v.a, 0, 90, 15), leaveAt: v.l > Date.now() ? v.l : null, mode: v.m === 1 ? 'fastest' : 'cheapest',
         pinned: ids(v.c).filter((c) => Array.isArray(c) && Number.isInteger(c[0])).map((c) => ({ id: c[0], departSoC: c[1] ? num(c[1], 10, 100, 80) : undefined })), avoided: ids(v.x).filter(Number.isInteger) },
     };

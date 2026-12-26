@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 (2026-12-26)
+
+**Chargers by speed**
+- Pick how fast a charger has to be, right under Avoid: any, 50, 100, 150, 250 or 350 kW and faster. The planned stops and the chargers on the map follow it.
+- Add a charger yourself from a list of every one along your road, in the order you pass them, with its kW, stalls and price. Filter the list by speed, or by town, network or name.
+- When your road can't do it at that speed, it looks for another road that can. If that one takes far longer or doesn't exist, it goes with the closest speed that works and says so.
+- A charger that doesn't list its power never counts as fast. It says "speed not listed".
+- A charger you add yourself stays in the trip, however slow it is.
+- Zoomed in, the map writes each charger's kW next to it. Click one and it also says when your car takes less than the site gives, like the EV9 at Tesla's 250 kW sites.
+- The speed goes along when you share a trip by link.
+
+**Fixed**
+- Changing your networks, price limit or skipped chargers now looks for the best charger road again, instead of keeping the one found before.
+
 ## 0.10.0 (2026-12-25)
 
 **Official street names**

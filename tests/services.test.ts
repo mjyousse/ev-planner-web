@@ -200,6 +200,7 @@ describe('the trip', () => {
     expect(d.points.map((p) => [p!.name, p!.dwell, p!.chargeTo])).toEqual([['Austin', 0, undefined], ['Café Ñ', 45, 80], ['Tulsa', 0, undefined]]);
     expect(decodeTrip(encodeTrip(t, { ...DEFAULTS, avoid: { tolls: true, highways: false, ferries: true } }))!.avoid).toEqual({ tolls: true, highways: false, ferries: true });
     expect([d.startSoC, d.pinned, d.avoided, d.mode]).toEqual([77, [{ id: -5, departSoC: 66 }], [9], 'fastest']);
+    expect([decodeTrip(encodeTrip(t, { ...DEFAULTS, minKW: 250 }))!.minKW, decodeTrip(encodeTrip(t, DEFAULTS))!.minKW]).toEqual([250, 0]);
     expect(decodeTrip('nonsense')).toBeUndefined();
     expect(decodeTrip('')).toBeUndefined();
   });

@@ -1,9 +1,10 @@
 import { distanceKm, type LatLon } from './engine/geo';
 import type { TripPlan } from './engine/planner';
 import type { Plug } from './engine/plugs';
-import { comparePrice, rateText, teslaSiteOpen, type Station } from './engine/pricing';
-import { carCanUse, KM_PER_MILE, planCautions } from './engine/trip';
-import { isTeslaCar } from './engine/vehicles';
+import { rateText, teslaSiteOpen, type Station } from './engine/pricing';
+import { fastEnough, powerText, slowerNote, speedText } from './engine/speed';
+import { carCanUse, KM_PER_MILE, planCautions, withinLimits } from './engine/trip';
+import { isTeslaCar, siteKW } from './engine/vehicles';
 import { about, clock, distance, dollars, duration, esc, monthDay, pct, weekday } from './format';
 import { navStops } from './links';
 import type { FeedSource } from './services/feed';
@@ -11,7 +12,7 @@ import type { Place, Services } from './services/net';
 import { bestRoad, NoWayError, planOf, Session, tollOf, type Planned, type Road } from './session';
 import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
 import { timeline, zoneAt, type Block } from './timeline';
-import { editSettings, pickLeave, sendTrip } from './ui/dialogs';
+import { editSettings, pickCharger, pickLeave, sendTrip, speedPicker } from './ui/dialogs';
 import { listHTML } from './ui/list';
 import { icon } from './ui/look';
 import { MapView, type OtherRoad } from './ui/map';
@@ -88,7 +89,7 @@ export class App {
     this.settings = loadSettings();
     const linked = env.shareable ? decodeTrip(location.hash.match(/^#t=([\w-]+)$/)?.[1] ?? '') : undefined;
     this.trip = linked?.trip ?? loadTrip() ?? newTrip();
-    if (linked) { this.settings = { ...this.settings, vehicleId: linked.vehicleId ?? this.settings.vehicleId, avoid: linked.avoid ?? this.settings.avoid }; history.replaceState(null, '', location.pathname + location.search); }
+    if (linked) { this.settings = { ...this.settings, vehicleId: linked.vehicleId ?? this.settings.vehicleId, avoid: linked.avoid ?? this.settings.avoid, minKW: linked.minKW ?? this.settings.minKW }; history.replaceState(null, '', location.pathname + location.search); }
     if (this.trip.leaveAt && this.trip.leaveAt < Date.now()) this.trip.leaveAt = null;
     this.session = new Session(env.services, env.feed, env.makeWorker);
     this.session.onStations = () => { clearTimeout(this.dotTimer); this.dotTimer = window.setTimeout(() => void this.dots(), 250); };
@@ -205,10 +206,10 @@ export class App {
   private async dots() {
     this.stations = await this.session.allStations(this.settings.teslaMember);
     const s = this.settings, v = vehicleOf(s);
-    const nets = s.networks.map((n) => n.toLowerCase());
-    this.map.setStations(this.stations, new Set(this.stations.filter((x) => carCanUse(x, v) && !this.trip.avoided.includes(x.id) && (!nets.length || nets.some((n) => x.network.toLowerCase().includes(n)))
-      && (!s.minKW || x.kw >= s.minKW) && (!s.maxPrice || comparePrice(x) <= s.maxPrice) && !(s.skipDealers && x.dealer)).map((x) => x.id)));
+    this.map.setStations(this.stations, new Set(this.stations.filter((x) => carCanUse(x, v) && !this.trip.avoided.includes(x.id) && this.wanted(x) && fastEnough(x, s.minKW)).map((x) => x.id)));
   }
+  /** Inside every limit but speed. */
+  private wanted(x: Station) { const s = this.settings; return withinLimits(x, { networks: s.networks, maxPricePerKWh: s.maxPrice }) && !(s.skipDealers && x.dealer); }
 
   private paint(what: 'all' | 'peek' = 'all') {
     const n = this.now();
@@ -231,6 +232,7 @@ export class App {
     const pts = this.trip.points.filter((p): p is TripPoint => !!p);
     $('shorter').hidden = !(pts.length === this.trip.points.length && shorterOrder(pts, distanceKm));
     $('back').hidden = pts.length < 2;
+    $('charger').hidden = !this.planned || this.stale;
     $('car').innerHTML = `${icon('car')}<span>${esc(vehicleOf(this.settings).name)}</span>`;
   }
 
@@ -254,7 +256,7 @@ export class App {
 
   private ways(n: ReturnType<App['now']>) {
     const box = $('ways'), s = this.settings;
-    if (!n) { box.innerHTML = this.avoidRow(); return; }
+    if (!n) { box.innerHTML = this.avoidRow() + this.speedRow(); return; }
     const p = n.p, road = p.roads[p.road], fast = road.fastest, cheap = road.cheapest ?? road.fastest;
     const tab = (mode: Trip['mode'], name: string, x: TripPlan) => `<button type="button" data-act="mode" data-mode="${mode}" aria-pressed="${this.trip.mode === mode}"><b>${name}</b><span>${tollOf(road) ? about(x.totalCost + tollOf(road)) : dollars(x.totalCost)}, ${duration(x.totalMinutes)}</span></button>`;
     let word = '';
@@ -263,8 +265,10 @@ export class App {
     const own = this.bent(p), rows = [...p.roads.map((r, i) => ({ act: 'road', i, r, name: this.roadName(r, i, own), on: i === p.road })), ...this.others().map((o, i) => ({ act: 'other', i, r: o.road, name: this.roadName(o.road, o.i, o.mine), on: false }))];
     const now = this.figures(road);
     const roads = rows.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${rows.map((x) => { const f = this.figures(x.r); return `<button type="button" data-act="${x.act}" data-i="${x.i}" aria-pressed="${x.on}"><b>${esc(x.name)}</b><span>${distance(f.km, s.miles)}, ${duration(f.minutes)}, ${tollOf(x.r) ? about(f.cost) : dollars(f.cost)}${x.on ? '' : `<small>${gapText(minus(f, now), s.miles)}</small>`}</span></button>`; }).join('')}</div>` : '';
-    box.innerHTML = `${fast.stops.length ? `<div class="modes" role="group" aria-label="What matters more">${tab('cheapest', 'Cheapest', cheap)}${tab('fastest', 'Fastest', fast)}</div><p class="hint plain">${word}</p>` : ''}${roads}${this.avoidRow(road)}`;
+    box.innerHTML = `${fast.stops.length ? `<div class="modes" role="group" aria-label="What matters more">${tab('cheapest', 'Cheapest', cheap)}${tab('fastest', 'Fastest', fast)}</div><p class="hint plain">${word}</p>` : ''}${roads}${this.avoidRow(road)}${this.speedRow()}`;
   }
+
+  private speedRow() { const k = this.settings.minKW; return `<div class="speed"><p><span>Charger speed</span><b>${k ? speedText(k) : 'Any'}</b></p>${speedPicker(k, 'data-act="speed"')}</div>`; }
 
   private avoidRow(road?: Planned['roads'][number]) {
     const a = this.settings.avoid, km = road?.tolls?.reduce((x, t) => x + t.km, 0) ?? 0;
@@ -295,6 +299,8 @@ export class App {
     const warn = (t: string, act = '') => out.push(`<li>${icon('warn')}<span>${esc(t)}${act}</span></li>`);
     if (this.problem) warn(this.problem, this.adapter ? ` <button type="button" class="link" data-act="adapter">I have a ${this.adapter === 'CCS1' ? 'CCS' : this.adapter} adapter</button>` : ' <button type="button" class="link" data-act="again">Try again</button>');
     if (n && !this.problem) {
+      const asked = n.p.options.minKW, road = n.p.roads[n.p.road];
+      if (asked && road.usedKW != null) warn(slowerNote(asked, road.usedKW, n.p.roads.some((r) => r.usedKW == null), n.p.speedDetourKm ? distance(n.p.speedDetourKm, this.settings.miles) : ''));
       for (const t of n.p.notes) warn(t);
       for (const c of [...n.p.roads[n.p.road].cautions, ...planCautions(n.plan, n.p.options)]) warn(c.text);
       const fed = n.p.feedDate ? new Date(n.p.feedDate).getTime() : 0;
@@ -505,10 +511,20 @@ export class App {
 
   private chargerPop(s: Station) {
     const v = vehicleOf(this.settings), at = this.map.map!.project([s.lon, s.lat]);
-    const pinned = this.trip.pinned.some((p) => p.id === s.id), ready = this.trip.points.filter(Boolean).length > 1;
+    const pinned = this.trip.pinned.some((p) => p.id === s.id), ready = this.trip.points.filter(Boolean).length > 1, most = siteKW(v, s);
     const unsure = teslaSiteOpen(s, isTeslaCar(v)) === 'unconfirmed' ? '<p class="hint">Tesla hasn’t confirmed this site takes other cars.</p>' : '';
-    this.pop(`<b>${esc(s.name)}</b><small>${esc([s.network, s.city].filter(Boolean).join(', '))}</small><p>${rateText(s.price)}${s.price.source === 'estimate' ? ' (typical)' : ''}, ${Math.round(s.kw)} kW, ${s.stalls} stall${s.stalls === 1 ? '' : 's'}</p>${unsure}<div class="acts">${ready ? `<button type="button" data-do="${pinned ? 'drop' : 'use'}">${pinned ? 'Don’t stop here' : 'Charge here'}</button>` : ''}<button type="button" data-do="close">Close</button></div>`, at,
+    this.pop(`<b>${esc(s.name)}</b><small>${esc([s.network, s.city].filter(Boolean).join(', '))}</small><p>${rateText(s.price)}${s.price.source === 'estimate' ? ' (typical)' : ''}, ${powerText(s)}, ${s.stalls} stall${s.stalls === 1 ? '' : 's'}</p>${most < s.kw && !s.kwIsGuess ? `<p>Your car takes about ${Math.round(most)} kW there.</p>` : ''}${unsure}<div class="acts">${ready ? `<button type="button" data-do="${pinned ? 'drop' : 'use'}">${pinned ? 'Don’t stop here' : 'Charge here'}</button>` : ''}<button type="button" data-do="close">Close</button></div>`, at,
       { use: () => { this.openStops.add(s.id); this.change((t) => this.use(t, s)); }, drop: () => this.change((t) => { t.pinned = t.pinned.filter((p) => p.id !== s.id); }) });
+  }
+
+  /** Chargers along the road on screen, to add one by speed. */
+  private async addCharger() {
+    const n = this.now();
+    if (!n) return;
+    const s = this.settings, planned = new Set(n.plan.stops.map((x) => x.charger.id));
+    const c = await pickCharger({ chargers: n.p.roads[n.p.road].nearby.filter((x) => this.wanted(x) || planned.has(x.id)), minKW: s.minKW, miles: s.miles, inTrip: planned,
+      chosen: new Set(this.trip.pinned.map((p) => p.id)), limits: !!(s.networks.length || s.maxPrice || s.skipDealers) });
+    if (c) { this.openStops.add(c.id); this.change((t) => this.use(t, c)); }
   }
 
   private async spotPop(at: LatLon, xy: { x: number; y: number }) {
@@ -579,6 +595,8 @@ export class App {
       case 'road': this.change2((t) => { t.road = i; }); break;
       case 'other': this.adopt(i); break;
       case 'avoid': { const k = b.dataset.k as keyof Settings['avoid']; this.fitNext = true; this.trip.road = -1; this.set({ ...this.settings, avoid: { ...this.settings.avoid, [k]: !this.settings.avoid[k] } }); break; }
+      case 'speed': { const k = +b.dataset.kw!; if (k === this.settings.minKW) break; this.fitNext = true; this.trip.road = -1; this.set({ ...this.settings, minKW: k }); break; }
+      case 'charger': void this.addCharger(); break;
       case 'leave': void pickLeave(this.trip.leaveAt).then((t) => { if (t !== undefined && t !== this.trip.leaveAt) this.change((x) => { x.leaveAt = t; }); }); break;
       case 'options': void editSettings(this.settings).then((s) => { if (s) this.set(s); }); break;
       case 'adapter': { const v = vehicleOf(this.settings); if (this.adapter) this.set({ ...this.settings, port: { ...this.settings.port, [v.id]: { port: v.port, adapters: [...v.adapters, this.adapter] } } }); break; }

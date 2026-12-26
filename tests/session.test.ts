@@ -77,4 +77,47 @@ describe('whole trips on the real highway map', () => {
     const fast = bestRoad(p.roads, 'fastest', s);
     expect(p.roads[fast].fastest.totalMinutes).toBeLessThan(Math.min(...p.roads.map((r) => r.fastest.totalMinutes)) + 60);
   });
+
+  it('keeps every stop at the speed asked for when a road allows it', async () => {
+    const x = new Session(env.services, env.feed), t = await trip(['Los Angeles', 'Santa Fe']);
+    const any = await x.plan(t, s), fast = await x.plan(t, { ...s, minKW: 250 });
+    const road = fast.roads[fast.road];
+    expect(road.usedKW).toBeUndefined();
+    for (const p of [road.fastest, planOf(road, 'cheapest')]) expect(p.stops.every((c) => c.charger.kw >= 250 && !c.charger.kwIsGuess)).toBe(true);
+    expect(planOf(any.roads[any.road], 'cheapest').stops.some((c) => c.charger.kw < 250)).toBe(true);
+  });
+
+  it('looks for another road that keeps to the speed when the usual ones can’t', async () => {
+    const x = new Session(env.services, env.feed), seen: string[] = [];
+    const p = await x.plan(await trip(['Chicago', 'Minneapolis']), { ...s, minKW: 250 }, { status: (m) => seen.push(m) });
+    expect(seen).toContain('Looking for a road with 250 kW chargers');
+    expect(p.roads.some((r) => r.usedKW != null)).toBe(true);
+    const road = p.roads[p.road];
+    expect(road.usedKW).toBeUndefined();
+    expect(road.fastest.stops.every((c) => c.charger.kw >= 250)).toBe(true);
+  });
+
+  it('settles for the closest speed when no road keeps to it', async () => {
+    const p = await new Session(env.services, env.feed).plan(await trip(['Salt Lake City', 'Denver']), { ...s, minKW: 250 });
+    expect(p.roads.map((r) => r.usedKW)).toEqual(p.roads.map(() => 150));
+    expect(p.roads[p.road].fastest.stops.every((c) => c.charger.kw >= 150)).toBe(true);
+  });
+
+  it('doesn’t go a thousand miles out of the way for faster chargers', async () => {
+    const x = new Session(env.services, env.feed), t = await trip(['Denver', 'Seattle']);
+    const any = await x.plan(t, s), fast = await x.plan(t, { ...s, minKW: 150 });
+    expect(fast.roads[fast.road].km).toBeLessThan(any.roads[any.road].km * 1.25);
+    expect(fast.roads[fast.road].usedKW).toBeLessThan(150);
+    expect(fast.speedDetourKm).toBeGreaterThan(800);
+  });
+
+  it('puts a road that keeps to the speed first, unless it takes far longer', () => {
+    const r = (minutes: number, usedKW?: number) => ({ usedKW, km: 500, fastest: { totalMinutes: minutes, totalCost: 20, totalKm: 500, detourKm: 0, stops: [] } }) as any;
+    expect(bestRoad([r(300, 150), r(340)], 'fastest', s)).toBe(1);
+    expect(bestRoad([r(300, 150), r(340)], 'cheapest', s)).toBe(1);
+    expect(bestRoad([r(860, 250), r(1030)], 'fastest', s)).toBe(0);
+    expect(bestRoad([r(300, 150), r(500)], 'fastest', s)).toBe(0);
+    expect(bestRoad([r(300, 50), r(310, 150)], 'fastest', s)).toBe(1);
+    expect(bestRoad([r(300), r(290)], 'fastest', s)).toBe(1);
+  });
 });

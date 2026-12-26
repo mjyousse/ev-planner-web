@@ -1,3 +1,4 @@
+import { slowerNote, snapSpeed } from '../src/engine/speed';
 import { describe, expect, it } from 'vitest';
 import { RouteLocator, routeFromCoordinates } from '../src/engine/geo';
 import { plan, UnreachableError } from '../src/engine/planner';
@@ -119,5 +120,37 @@ describe('planning', () => {
   it('works when the last bit needs less than a normal charge', () => {
     const p = plan({ route: straightRoute(300), chargers: [charger(150)], model: energyModel(options()), startSoC: 90, targetArrivalSoC: 22, minChargerArrivalSoC: 10 });
     expect(p.arrivalSoC).toBeGreaterThanOrEqual(22 - 1e-6);
+  });
+
+  it('stops only at chargers as fast as asked, and never counts a guess as fast', () => {
+    const slow = station(195, { kw: 150, price: { perKWh: 0.1, source: 'feed' } }), guess = station(200, { kw: 350, kwIsGuess: true, price: { perKWh: 0.1, source: 'feed' } }), fast = station(205, { kw: 350 });
+    const r = go(420, [slow, guess, fast], { minKW: 250 });
+    expect(r.usedKW).toBeUndefined();
+    for (const p of [r.fastest, r.cheapest ?? r.fastest]) expect(p.stops.map((x) => x.charger.id)).toEqual([fast.id]);
+    expect(go(420, [slow, guess, fast]).usedKW).toBeUndefined();
+  });
+
+  it('settles for the closest speed that works, and keeps the other limits', () => {
+    const list = [station(200, { kw: 62 }), station(200, { kw: 150 }), station(200, { kw: 180, network: 'EVgo' }), station(60, { kw: 350 })];
+    const r = go(420, list, { minKW: 350, networks: ['Electrify America'] });
+    expect(r.usedKW).toBe(150);
+    expect(r.fastest.stops.some((x) => x.charger.id === list[1].id)).toBe(true);
+    expect(r.fastest.stops.every((x) => x.charger.network === 'Electrify America' && x.charger.kw >= 150)).toBe(true);
+    expect(r.cautions.map((c) => c.kind)).not.toContain('filters');
+    expect(go(420, [station(200, { kw: 350, kwIsGuess: true })], { minKW: 50 }).usedKW).toBe(0);
+    expect(() => go(420, list, { minKW: 350, networks: ['Electrify America'], strict: true })).toThrow();
+  });
+
+  it('keeps a charger picked by hand, however slow', () => {
+    const mine = station(180, { kw: 62 }), fast = station(205, { kw: 350 });
+    const r = planTrip({ route: straightRoute(420), waypoints: [], pinned: [{ id: mine.id }], avoided: [], options: options({ minKW: 250 }) }, [mine, fast]);
+    expect(r.usedKW).toBeUndefined();
+    expect(r.fastest.stops.map((x) => x.charger.id)).toContain(mine.id);
+  });
+
+  it('says what it settled for in words', () => {
+    expect(slowerNote(250, 150, false)).toBe('No route works with only 250 kW and faster chargers. This is the closest that does: 150 kW and faster.');
+    expect(slowerNote(350, 0, false)).toContain('chargers of any speed');
+    expect([0, 24, 60, 200, 300, 350, 500, 'x', undefined].map(snapSpeed)).toEqual([0, 0, 50, 150, 250, 350, 350, 0, 0]);
   });
 });

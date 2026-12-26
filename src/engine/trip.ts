@@ -3,6 +3,7 @@ import { RouteLocator, distanceKm, totalKm, type DrivingRoute, type LatLon } fro
 import { plan, UnreachableError, type PinnedCharger, type PlannerInput, type PlanWaypoint, type TripPlan } from './planner';
 import { comparePrice, estimatePrice, feedPrice, feedStationId, isTeslaSite, networkPowerKW, teslaSiteOpen, type Charger, type FeedStation, type Station } from './pricing';
 import { parsePlugs, plugFits } from './plugs';
+import { fastEnough, SPEEDS } from './speed';
 import { isTeslaCar, type VehicleProfile } from './vehicles';
 
 export const KM_PER_MILE = 1.609344;
@@ -23,6 +24,8 @@ export interface TripOptions {
   networks: string[];
   maxPricePerKWh: number;
   minKW: number;
+  /** Gives up rather than go past the charger limits. Used to look for another road that keeps to them. */
+  strict?: boolean;
   teslaMember: boolean;
   useWeather: boolean;
   speedFactor: number;
@@ -44,6 +47,8 @@ export interface TripResult {
   cautions: Caution[];
   /** Usable chargers near the route, for the map. */
   nearby: Charger[];
+  /** Set when the speed asked for left no way through: the choice this plan settled for, 0 for any speed. */
+  usedKW?: number;
 }
 
 const clean = (s?: string | null) => s?.trim() || undefined;
@@ -72,6 +77,9 @@ export function buildStations(feed: FeedStation[], teslaMember: boolean): Statio
 
 export const KNOWN_NETWORKS = ['Electrify America', 'EVgo', 'IONNA', 'ChargePoint', 'Tesla', 'Rivian', 'Mercedes-Benz', 'Walmart', 'Francis Energy', 'Shell Recharge', 'bp pulse', 'Circle K'];
 const inNetworks = (network: string, allowed: string[]) => !allowed.length || allowed.some((a) => network.toLowerCase().includes(a.toLowerCase()));
+
+/** Inside the driver's networks and price. */
+export const withinLimits = (c: Station, o: Pick<TripOptions, 'networks' | 'maxPricePerKWh'>) => inNetworks(c.network, o.networks) && (!o.maxPricePerKWh || comparePrice(c) <= o.maxPricePerKWh);
 
 /** Could this car charge there, whatever the trip's filters say? */
 export const carCanUse = (s: Station, v: VehicleProfile) => plugFits(s.plugs, v.port, v.adapters) && teslaSiteOpen(s, isTeslaCar(v)) !== 'no';
@@ -147,8 +155,8 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
     const main = by.reduce((b, p) => (p.offRouteKm < b.offRouteKm - 0.2 ? p : b));
     for (const p of by) all.push({ ...s, routeKm: p.routeKm, detourKm: p.offRouteKm, again: p !== main || undefined });
   }
-  const filtered = all.filter((c) => pins.has(c.id) || (
-    inNetworks(c.network, o.networks) && (!o.minKW || c.kw >= o.minKW) && (!o.maxPricePerKWh || comparePrice(c) <= o.maxPricePerKWh) && !(o.skipDealers && c.dealer)));
+  const allowed = (min: number, dealers = !o.skipDealers) => all.filter((c) => pins.has(c.id) || (withinLimits(c, o) && fastEnough(c, min) && (dealers || !c.dealer)));
+  const filtered = allowed(o.minKW);
   const near = (list: Charger[]) => list.filter((c) => c.detourKm <= NEAR_KM || pins.has(c.id));
 
   const base: PlannerInput = {
@@ -159,21 +167,36 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
   };
 
   // Each step gives up a little more, least harmful first. Battery margins go last, and the caller decides those.
-  const withDealers = o.skipDealers ? all.filter((c) => filtered.includes(c) || (c.dealer && inNetworks(c.network, o.networks))) : filtered;
-  type Step = { input: Partial<PlannerInput>; loose?: boolean };
-  const steps: Step[] = [{ input: {} }, { input: { chargers: filtered } }];
-  if (o.maxChargeSoC < 100) steps.push({ input: { chargers: filtered, maxChargeSoC: 100 } });
-  if (withDealers.length > filtered.length) steps.push({ input: { chargers: withDealers } }, { input: { chargers: withDealers, maxChargeSoC: 100 } });
-  if (all.length > withDealers.length) steps.push({ input: { chargers: all }, loose: true }, { input: { chargers: all, maxChargeSoC: 100 }, loose: true });
-  let first: unknown, fastest: TripPlan | undefined, used: PlannerInput = base, loose = false;
+  type Step = { input: Partial<PlannerInput>; loose?: boolean; kw?: number };
+  const steps: Step[] = [{ input: {} }];
+  let most = -1;
+  const add = (chargers: Charger[], extra: Omit<Step, 'input'> = {}) => {
+    if (chargers.length <= most) return;
+    most = chargers.length;
+    steps.push({ input: { chargers }, ...extra });
+    if (o.maxChargeSoC < 100) steps.push({ input: { chargers, maxChargeSoC: 100 }, ...extra });
+  };
+  add(filtered);
+  add(allowed(o.minKW, true));
+  if (!o.strict) {
+    // Slower chargers come one choice at a time, so the trip stays as close as it can to the speed asked for.
+    let had = filtered.length;
+    for (const kw of SPEEDS.filter((x) => x < o.minKW).reverse()) { const list = allowed(kw); most = had; add(list, { kw }); add(allowed(kw, true), { kw }); had = list.length; }
+    // Then the networks and the price go, with the speed kept first.
+    most = allowed(o.minKW, true).length;
+    if (o.minKW) add(all.filter((c) => pins.has(c.id) || fastEnough(c, o.minKW)), { loose: true });
+    most = allowed(0, true).length;
+    add(all, { loose: true, kw: o.minKW ? 0 : undefined });
+  }
+  let first: unknown, fastest: TripPlan | undefined, used: PlannerInput = base, loose = false, usedKW: number | undefined;
   for (const s of steps) {
-    try { used = { ...base, ...s.input }; fastest = plan(used); loose = !!s.loose; break; } catch (e) { if (!(e instanceof UnreachableError)) throw e; first ??= e; }
+    try { used = { ...base, ...s.input }; fastest = plan(used); loose = !!s.loose; usedKW = s.kw; break; } catch (e) { if (!(e instanceof UnreachableError)) throw e; first ??= e; }
   }
   if (!fastest) throw first;
 
   const cautions: Caution[] = [];
   if (loose) cautions.push({ kind: 'filters', text: 'Your charger filters left no way through, so this trip ignores some of them.' });
-  const result: TripResult = { fastest, cautions, nearby: all };
+  const result: TripResult = { fastest, cautions, nearby: all, usedKW };
   const chargers = used.chargers === base.chargers ? filtered : used.chargers;
   // Money first: about free time at first, then more value on time until the extra minutes fit the limit.
   for (const vot of [1, 4, 8, 14, 22, 32, 45]) {
@@ -202,7 +225,7 @@ export function chargerChain(from: LatLon, to: LatLon, stations: Station[], o: T
   const skip = new Set(avoided);
   const cells = new Map<string, Station>();
   for (const s of stations) {
-    if (skip.has(s.id) || !carCanUse(s, o.vehicle) || (o.skipDealers && s.dealer) || s.kw < Math.max(40, o.minKW)) continue;
+    if (skip.has(s.id) || !carCanUse(s, o.vehicle) || (o.skipDealers && s.dealer) || s.kw < 40 || !fastEnough(s, o.minKW) || (o.strict && !withinLimits(s, o))) continue;
     if (distanceKm(from, s) + distanceKm(s, to) > direct * 1.7 + 60) continue;
     const k = `${Math.floor(s.lat / 0.2)}:${Math.floor(s.lon / 0.25)}`;
     const e = cells.get(k);

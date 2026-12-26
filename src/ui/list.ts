@@ -1,5 +1,6 @@
 import type { PlannedStop } from '../engine/planner';
 import { plugToUse } from '../engine/plugs';
+import { powerText } from '../engine/speed';
 import { feesText, isTeslaSite, rateText, teslaSiteOpen } from '../engine/pricing';
 import { isTeslaCar } from '../engine/vehicles';
 import { clock, distance, duration, esc, feedDay, money, pct, temperature, weekday, wind } from '../format';
@@ -98,7 +99,7 @@ function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {
   return `<li class="charge" data-charge="${c.id}">
     <button type="button" class="head" data-act="open" data-id="${c.id}" aria-expanded="${open}">
       <span class="sign">${n}</span>
-      <span class="body"><b class="name">${esc(c.name)}</b><small>${esc(sameName(c.name, c.network) ? c.city : c.network)}${c.kw ? `, ${Math.round(c.kw)} kW` : ''}, ${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small></span>
+      <span class="body"><b class="name">${esc(c.name)}</b><small>${esc(sameName(c.name, c.network) ? c.city : c.network)}, ${powerText(c)}, ${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small></span>
       <span class="cost"><b>${x.cost < 0.005 ? 'Free' : money(x.cost)}</b><small>${rateText(x.price)}${x.price.source === 'estimate' ? ' est.' : ''}</small></span>
       <span class="run"><span class="facts"><span>${time}</span><span>${pct(x.arriveSoC)} to ${pct(x.departSoC)}</span><span>${duration(x.chargeMinutes)}</span></span>
         <span class="cell" aria-hidden="true"><i style="left:${x.arriveSoC}%;width:${x.departSoC - x.arriveSoC}%"></i><u style="width:${x.arriveSoC}%"></u></span></span></button>

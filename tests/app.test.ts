@@ -180,4 +180,40 @@ describe('the page', () => {
     await settled(app);
     expect(document.querySelector('#app img')).toBeNull();
   });
+
+  it('follows the charger speed picked, and adds a charger from the list by speed', async () => {
+    await open(['Kansas City', 'Denver']);
+    const seg = () => [...document.querySelectorAll<HTMLElement>('#ways .speeds button')];
+    expect(seg().map((b) => b.textContent)).toEqual(['Any', '50+', '100+', '150+', '250+', '350+']);
+    click('#ways [data-kw="150"]');
+    await settled(app);
+    expect(app.settings.minKW).toBe(150);
+    expect(document.querySelector('.speed b')!.textContent).toBe('150 kW and faster');
+    const road = app.planned!.roads[app.planned!.road];
+    if (road.usedKW == null) expect((road.cheapest ?? road.fastest).stops.every((x) => x.charger.kw >= 150)).toBe(true);
+    else expect(document.querySelector('#notes')!.textContent).toContain('150 kW and faster');
+    click('#charger');
+    // Earlier tests' pages still listen on this document, so take the newest dialog.
+    const d = [...document.querySelectorAll('dialog')].at(-1)!;
+    const sites = () => [...d.querySelectorAll<HTMLElement>('.sites .kw')].map((x) => parseInt(x.textContent!));
+    expect(d.querySelector('.add [aria-pressed=true]')!.textContent).toBe('150+');
+    expect(sites().every((x) => x >= 150)).toBe(true);
+    d.querySelector<HTMLElement>('[data-kw="0"]')!.click();
+    const loose = sites(); expect(loose.length).toBeGreaterThan(0);
+    const box = d.querySelector<HTMLInputElement>('.add input')!;
+    box.value = 'nowhere at all'; box.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(sites()).toEqual([]);
+    expect(d.querySelector('.add [data-count]')!.textContent).toBe('Nothing along this road by that name.');
+    box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true }));
+    const planned = new Set(app.planned!.roads[app.planned!.road].fastest.stops.map((x) => x.charger.id));
+    const b = [...d.querySelectorAll<HTMLElement>('.sites [data-pick]')].find((x) => !planned.has(+x.dataset.pick!))!, id = +b.dataset.pick!;
+    b.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await settled(app);
+    expect(app.trip.pinned.map((p) => p.id)).toEqual([id]);
+    expect(document.querySelector(`[data-charge="${id}"]`)).not.toBeNull();
+    click('#ways [data-kw="0"]');
+    await settled(app);
+    expect(JSON.parse(localStorage.getItem('evp.v5.settings')!).minKW).toBe(0);
+  });
 });

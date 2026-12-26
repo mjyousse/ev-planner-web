@@ -1,9 +1,11 @@
 import qrcode from 'qrcode-generator';
 import { KNOWN_NETWORKS } from '../engine/trip';
 import { PLUGS, type Plug } from '../engine/plugs';
+import { rateText, type Charger } from '../engine/pricing';
+import { fastEnough, powerText, speedName, SPEEDS, speedText } from '../engine/speed';
 import { EnergyModel } from '../engine/energy';
 import { BUILT_INS, capacityText, type VehicleProfile } from '../engine/vehicles';
-import { esc } from '../format';
+import { distance, esc } from '../format';
 import { appleLink, googleLinks, type NavStop } from '../links';
 import type { Settings } from '../store';
 import { icon } from './look';
@@ -55,7 +57,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
       <div class="chips">${KNOWN_NETWORKS.map((n) => `<label><input type="checkbox" name="net" value="${esc(n)}"${s.networks.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
       <p class="hint plain">With none picked, it uses them all.</p>
       ${range('maxPrice', Math.round(s.maxPrice * 100), 0, 100, 5, 'Most you’d pay', '# cents/kWh', '0 means any price.')}
-      ${range('minKW', s.minKW, 0, 350, 50, 'Slowest charger', '# kW')}</fieldset>
+      <p class="hint plain">Charger speed is on the trip itself, under Avoid.</p></fieldset>
     <fieldset><legend>Show</legend>${check('km', !s.miles, 'Kilometers and Celsius')}</fieldset>
     <button type="button" class="main" data-close>Done</button></form>`, 'options');
   const form = box.querySelector('form')!;
@@ -83,10 +85,48 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
     if (usual) delete ports[c.id]; else ports[c.id] = { port, adapters: ads };
     next = { ...s, vehicleId: c.id, port: ports, usePct: n('usePct'), speedPct: n('speedPct'), maxMph: n('maxMph'), weather: b('weather'), minSoC: n('minSoC'), maxSoC: Math.max(n('maxSoC'), n('minSoC') + 20),
       stopsBias: n('stopsBias') / 100, cheapestMaxExtra: n('cheapestMaxExtra'), preferBigger: b('preferBigger'), skipDealers: b('skipDealers'), teslaMember: b('teslaMember'), tollTag: b('tollTag'),
-      networks: [...form.querySelectorAll<HTMLInputElement>('[name=net]:checked')].map((x) => x.value), maxPrice: n('maxPrice') / 100, minKW: n('minKW'), miles: !b('km') };
+      networks: [...form.querySelectorAll<HTMLInputElement>('[name=net]:checked')].map((x) => x.value), maxPrice: n('maxPrice') / 100, miles: !b('km') };
   }, { capture: true });
   await closed;
   return next && JSON.stringify(next) !== JSON.stringify(s) ? next : undefined;
+}
+
+/** One tap per choice, the same wherever a speed is picked. */
+export const speedPicker = (min: number, attr: string) => `<div class="seg speeds" role="group" aria-label="Slowest charger, in kW">${SPEEDS.map((x) => `<button type="button" ${attr} data-kw="${x}" aria-pressed="${x === min}" aria-label="${x ? speedText(x) : 'Any speed'}">${speedName(x)}</button>`).join('')}</div>`;
+
+/** Chargers along the road in the order you pass them, to pick one by speed. */
+export async function pickCharger(o: { chargers: Charger[]; minKW: number; miles: boolean; inTrip: Set<number>; chosen: Set<number>; limits: boolean }): Promise<Charger | undefined> {
+  const { box, closed } = open('Add a charger', '<div data-speeds></div><div class="search"><input type="search" placeholder="Town, network or name" aria-label="Find a charger by town, network or name" autocomplete="off"></div><p class="hint plain" data-count role="status"></p><ul class="sites"></ul><button type="button" class="button" data-more hidden>Show more</button>', 'add');
+  const q = <T extends HTMLElement>(s: string) => box.querySelector<T>(s)!;
+  // Each site once, where it's closest to the road.
+  const once = new Map<number, Charger>();
+  for (const c of o.chargers) if (!c.again) once.set(c.id, c);
+  const all = [...once.values()].sort((a, b) => a.routeKm - b.routeKm);
+  let min = o.minKW, show = 40, out: Charger | undefined;
+  const draw = () => {
+    const words = q<HTMLInputElement>('input').value.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    const named = all.filter((c) => { const t = `${c.name} ${c.network} ${c.city} ${c.state}`.toLowerCase(); return words.every((w) => t.includes(w)); });
+    const list = named.filter((c) => fastEnough(c, min)), fastest = Math.max(0, ...named.filter((c) => !c.kwIsGuess).map((c) => c.kw));
+    q('[data-speeds]').innerHTML = speedPicker(min, 'data-speed');
+    q('[data-count]').textContent = list.length ? `${list.length} ${min ? `at ${speedText(min)}` : 'chargers'}, in the order you pass them.${o.limits ? ' Your network, price and dealer limits apply.' : ''}`
+      : !named.length ? 'Nothing along this road by that name.' : fastest ? `None along this road at ${speedText(min)}. The fastest here is ${Math.round(fastest)} kW.` : `None along this road at ${speedText(min)}.`;
+    q('.sites').innerHTML = list.slice(0, show).map((c) => {
+      const off = c.detourKm > 0.8 ? `, ${distance(c.detourKm, o.miles)} off the road` : '', tag = o.chosen.has(c.id) ? 'You added this one' : o.inTrip.has(c.id) ? 'Already a stop in this plan' : '';
+      return `<li><button type="button" data-pick="${c.id}"${o.chosen.has(c.id) ? ' disabled' : ''}><span class="kw">${c.kwIsGuess ? '<small>not listed</small>' : `${Math.round(c.kw)}<small>kW</small>`}</span><span class="body"><b>${esc(c.name)}</b><small>${esc([...new Set([c.network, c.city])].filter(Boolean).join(', '))}</small><small>${distance(c.routeKm, o.miles)} in${off}</small>${tag ? `<small class="tag">${tag}</small>` : ''}</span><span class="cost"><b>${rateText(c.price)}</b><small>${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small></span></button></li>`;
+    }).join('');
+    q('[data-more]').hidden = list.length <= show;
+  };
+  box.addEventListener('input', () => { show = 40; draw(); });
+  box.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!b) return;
+    if (b.dataset.kw) { min = +b.dataset.kw; show = 40; draw(); q(`[data-kw="${min}"]`).focus(); }
+    else if (b.dataset.pick) { out = once.get(+b.dataset.pick); box.close(); }
+    else if ('more' in b.dataset) { show += 60; draw(); }
+  });
+  draw();
+  await closed;
+  return out;
 }
 
 /** Local time for a datetime input. */

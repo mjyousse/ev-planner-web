@@ -9,6 +9,7 @@ export const PAGE = `
   <ol id="list" aria-label="Stops in order"></ol>
   <div class="tools">
     <button type="button" data-act="add">Add a stop</button>
+    <button type="button" data-act="charger" id="charger" hidden>Add a charger</button>
     <button type="button" data-act="shorter" id="shorter" hidden>Put stops in the shortest order</button>
     <button type="button" data-act="back" id="back" hidden>Turn it around</button>
     <button type="button" data-act="new">New trip</button>

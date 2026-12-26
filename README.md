@@ -25,6 +25,8 @@ Pick a start and a destination and it plans the charging stops. Then change it w
 
 It compares the cheapest and the fastest stops, picks among several roads, and adds one of its own that goes by the best chargers. It counts hills, the forecast for the hour you pass each place, real speeds, your car's charging curve and the price at that time of day. It marks toll roads, estimates what they cost from published rates, and says how much longer it takes to avoid them.
 
+**Pick a charger speed**, from any to 350 kW and faster, and every stop follows it. When no road can do that, it uses the closest speed that works and tells you. **Add a charger** lists every one along the road by kW, stalls and price.
+
 When you're done, scan a code to open the trip in Apple Maps, Google Maps or this planner on your phone.
 
 ## How it plans

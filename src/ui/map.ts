@@ -96,6 +96,9 @@ export class MapView {
     m.addLayer({ id: 'chargers', type: 'circle', source: 'chargers', minzoom: 5.2, paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['case', ['get', 'near'], 2.4, 1.3], 10, ['case', ['get', 'near'], 7, 4.5]] as any,
       'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark ? '#0A0E16' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
+    // The preview's map has no lettering of its own.
+    if (m.getStyle().glyphs) m.addLayer({ id: 'charger-kw', type: 'symbol', source: 'chargers', minzoom: 9, layout: { 'text-field': ['get', 'kw'] as any, 'text-font': ['Noto Sans Bold'], 'text-size': 11.5, 'text-anchor': 'top', 'text-offset': [0, 0.7], 'symbol-sort-key': ['case', ['get', 'near'], 0, 1] as any },
+      paint: { 'text-color': dark ? '#F1F4F9' : '#0D1420', 'text-halo-color': dark ? '#0A0E16' : '#FFFFFF', 'text-halo-width': 1.6 } });
     m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark ? '#7E8CA1' : '#8793A5', 'line-width': 4, 'line-opacity': 0.75 } });
     m.addLayer({ id: 'others-hit', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#000', 'line-width': 22, 'line-opacity': 0 } });
     m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#0A2860' : '#0A3480', 'line-width': w(3.5) } });
@@ -113,7 +116,7 @@ export class MapView {
     this.when(() => this.set('chargers', this.stations.filter((s) => this.usable.has(s.id)).map((s) => {
       const p = comparePrice(s);
       const color = s.price.source === 'estimate' ? '#8793A5' : p < 0.4 ? '#17A35C' : p < 0.55 ? '#C98A12' : '#C0341D';
-      return { type: 'Feature', properties: { id: s.id, color, near: this.near.has(s.id) }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } };
+      return { type: 'Feature', properties: { id: s.id, color, near: this.near.has(s.id), kw: s.kwIsGuess ? '' : `${Math.round(s.kw)} kW` }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } };
     })));
   }
 
