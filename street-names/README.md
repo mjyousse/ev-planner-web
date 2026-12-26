@@ -23,7 +23,46 @@ Then replace the `streets` folder on the `street-data` branch with `out` and run
 
 ## File format
 
-Gzip around: the length of the words (4 bytes, little endian), the words as JSON (`t` towns, `z` ZIPs, `n` street names with a blank for "same as above", `a` and `b` each street's town and ZIP), then for each street its number of stretches and, for each stretch, the lowest house number, the highest, and where both stand. Numbers are varints, each one the difference from the last, with places in 1/5000 of a degree from the square's corner. `src/services/streets.ts` reads it.
+A square is `streets/<row>/<col>.bin`, where row is `floor(latitude * 4)` and col is `-floor(longitude * 4)`. Downtown Austin at 30.2672, -97.7431 is `streets/121/391.bin`, about 150 KB with 7,070 streets, from "A W Grimes Boulevard" to "Zydeco Drive". A square with nothing on record has no file, so a 404 means no streets and not a failure.
+
+The file is gzipped. Unpacked, it holds:
+
+1. Four bytes, little endian: the length in bytes of the JSON that follows.
+2. The JSON, in UTF-8. `t` is the towns, each "Austin|TX". `z` is the ZIPs. `n` is every street's name in one string, one a line, where a blank line means the same name as the line above. `a` and `b` give each street's place in `t` and `z`.
+3. The house numbers, street by street in the order of `n`, all as varints: seven bits a byte, lowest first, with the high bit set when another byte follows.
+
+Each street starts with its number of stretches. A stretch is the lowest house number, less the highest of the stretch before it (0 for the first), then the highest less the lowest, then where the lowest stands as north and east. When the highest is above the lowest, where the highest stands follows the same way. When they're equal nothing follows, and both stand in the same place.
+
+Each north and east is the move from the last place given on that street, starting from the square's southwest corner (`row / 4`, `-col / 4`) and counting in 1/5000 of a degree. They can be negative, so they're zigzagged: an even `v` is `v / 2` and an odd one is `-(v + 1) / 2`. The house number and the place both start over with each street.
+
+A house whose number falls inside a stretch stands that far along the line between its ends. `readSquare` and `houseOn` in `src/services/streets.ts` do all of this.
+
+## Using it in another app
+
+The squares are at `https://mjyousse.github.io/ev-planner-web/streets/<row>/<col>.bin`. They need no key and have no limit of their own beyond GitHub Pages' soft 100 GB a month. GitHub Pages isn't meant for running a paid product, so before the apps are sold the folder should move to other hosting. Keep the address in one place in the code. The `.bin` is the gzip itself and isn't announced as compressed, so the app has to unpack it. Keep squares on the device and ask again after a month or so. If one won't load, show the address as it was found and carry on with the squares that did.
+
+There are two ways to use it, and both are in `src/services/streets.ts`:
+
+`check` puts right the name of an address that another search found. Split the street into its name, type and direction ("S Wacker Dr" is wacker, dr, s), look at streets within 1 km with the same name, and take the best: first the one that has the house number within 2 km, then the same type, the same direction, and the closest. Its name, town and ZIP replace the ones that were found. If the record's name has no type, keep the one that was found. With no such street nearby, the record can't say, so leave the address alone.
+
+`find` answers what is being typed once there's a number and the start of a street. It looks 12 km around each place given, then 30 km if nothing fits. A wrong type or direction still matches but ranks lower. A numbered street with another type doesn't match, because 29th Street and 29th Avenue are different roads. When a town was typed, a street with the wrong type in the next town over doesn't count.
+
+Both compare short forms as equal, "St" with "Street", from the Postal Service's list in `src/services/suffixes.ts`. Two things to know about the towns: ones that start with "Unincorporated" or end in "County" aren't names to show, and New York City's are neighborhoods, so the site shows the borough by ZIP instead (`BOROUGH`).
+
+These are the site's own answers, for another app's tests. Places are latitude, longitude.
+
+| Asked | Around | Answer | Stands at |
+| --- | --- | --- | --- |
+| find 1100, "congr" | 30.2672, -97.7431 | 1100 Congress Avenue, Austin, TX 78701 | 30.27315, -97.74127 |
+| find 1100, "congress st" | 30.2672, -97.7431 | 1100 Congress Avenue, Austin, TX 78701 | 30.27315, -97.74127 |
+| find 233, "wacker" | 41.8781, -87.6298 | 233 South Wacker Drive, Chicago, IL 60606 | 41.87862, -87.63713 |
+| find 11, "wall st" | 40.7128, -74.006 (New York, NY) | 11 Wall Street, New York, NY 10005 | 40.70698, -74.01151 |
+| find 999999, "congress" | 30.2672, -97.7431 | nothing | |
+| check "1100 Congress St" | 30.2747, -97.7404 | 1100 Congress Avenue, Austin, TX 78701 | 30.27315, -97.74127 |
+| check "233 S Wacker Rd" | 41.8789, -87.6359 | 233 South Wacker Drive, Chicago, IL 60606 | 41.87862, -87.63713 |
+| check "1100 Notastreet Rd" | 30.2747, -97.7404 | nothing | |
+
+An app that shows these names also has to show the credits below, for instance on its About screen.
 
 ## Credits
 
