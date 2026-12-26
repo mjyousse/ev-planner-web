@@ -149,8 +149,26 @@ describe('planning', () => {
   });
 
   it('says what it settled for in words', () => {
-    expect(slowerNote(250, 150, false)).toBe('No route works with only 250 kW and faster chargers. This is the closest that does: 150 kW and faster.');
-    expect(slowerNote(350, 0, false)).toContain('chargers of any speed');
+    expect(slowerNote(250, 150, false)).toBe('No trip works with only 250 kW chargers. This one uses 150 kW and up.');
+    expect(slowerNote(350, 0, false)).toContain('This one uses any speed.');
     expect([0, 24, 60, 200, 300, 350, 500, 'x', undefined].map(snapSpeed)).toEqual([0, 0, 50, 150, 250, 350, 350, 0, 0]);
+  });
+
+  it('goes over the price limit before it takes slower chargers, and says when both had to go', () => {
+    const fast = station(200, { kw: 350, price: { perKWh: 0.8, source: 'feed' } }), slow = station(205, { kw: 62, price: { perKWh: 0.3, source: 'feed' } });
+    const r = go(420, [fast, slow], { minKW: 250, maxPricePerKWh: 0.5 });
+    expect([r.fastest.stops[0].charger.id, r.usedKW, r.cautions.map((c) => c.kind)]).toEqual([fast.id, undefined, ['limits']]);
+    const both = go(420, [{ ...fast, kw: 62 }], { minKW: 250, maxPricePerKWh: 0.5 });
+    expect(both.usedKW).toBe(0);
+    expect(both.cautions[0].text).toBe('No trip fits both your price and speed limits, so this one uses neither.');
+  });
+
+  it('leaves out a picked charger that can’t be fitted, and says which', () => {
+    const far = station(200), good = station(205), lost = { ...station(200), lat: 45 };
+    // Leaving the early one with 20% can't reach anything else.
+    const early = station(20);
+    const r = planTrip({ route: straightRoute(420), waypoints: [], pinned: [{ id: early.id, departSoC: 20 }, { id: good.id }, { id: lost.id }], avoided: [], options: options({ startSoC: 21 }) }, [early, far, good, lost]);
+    expect(r.missed.map((x) => x.id).sort()).toEqual([early.id, lost.id].sort());
+    expect(r.fastest.stops.map((x) => x.charger.id)).toContain(good.id);
   });
 });

@@ -24,6 +24,8 @@ export interface Road {
   nearby: Charger[];
   /** Set when this road needs slower chargers than asked for: the speed it settled for. */
   usedKW?: number;
+  /** Chargers the driver picked that this road can't stop at. */
+  missed: { id: number; name: string }[];
   zones: [number, string][];
   shifts: [number, number][];
   /** Undefined until looked up, and when the lookup failed. */
@@ -70,8 +72,8 @@ export function bestRoad(roads: Road[], mode: Trip['mode'], s: Pick<Settings, 's
   const quickest = Math.min(...roads.map((r) => r.fastest.totalMinutes));
   const money = (r: Road) => { const p = planOf(r, mode); return p.totalCost + tollOf(r) + ((p.totalKm + p.detourKm) / KM_PER_MILE) * s.operatingCostPerMile + risk(p) * 0.25 + (s.cheapestMaxExtra && p.totalMinutes - quickest > s.cheapestMaxExtra + 1 ? 1e6 : 0); };
   const score = mode === 'fastest' ? time : money;
-  // A road that keeps to the charger speed asked for goes first, unless it takes far longer than one that doesn't.
-  const speed = (r: Road) => r.usedKW ?? Infinity, near = roads.filter((r) => worthIt(r.fastest.totalMinutes, quickest)), most = Math.max(...near.map(speed));
+  // Roads that stop where the driver picked go first. Then ones that keep to the charger speed asked for, unless they take far longer.
+  const speed = (r: Road) => r.usedKW ?? Infinity, picks = Math.min(...roads.map((r) => r.missed.length)), own = roads.filter((r) => r.missed.length === picks), near = own.filter((r) => worthIt(r.fastest.totalMinutes, Math.min(...own.map((x) => x.fastest.totalMinutes)))), most = Math.max(...near.map(speed));
   const fit = roads.map((r) => near.includes(r) && speed(r) === most);
   return roads.reduce((b, r, i) => (fit[i] && (b < 0 || score(r) < score(roads[b]) - 1e-6) ? i : b), -1);
 }

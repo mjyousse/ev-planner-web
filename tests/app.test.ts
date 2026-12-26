@@ -184,14 +184,14 @@ describe('the page', () => {
   it('follows the charger speed picked, and adds a charger from the list by speed', async () => {
     await open(['Kansas City', 'Denver']);
     const seg = () => [...document.querySelectorAll<HTMLElement>('#ways .speeds button')];
-    expect(seg().map((b) => b.textContent)).toEqual(['Any', '50+', '100+', '150+', '250+', '350+']);
+    expect(seg().map((b) => b.textContent)).toEqual(['Any', '50+', '150+', '250+', '350+']);
     click('#ways [data-kw="150"]');
     await settled(app);
     expect(app.settings.minKW).toBe(150);
-    expect(document.querySelector('.speed b')!.textContent).toBe('150 kW and faster');
+    expect(document.querySelector('.speed b')!.textContent).toBe('150 kW and up');
     const road = app.planned!.roads[app.planned!.road];
     if (road.usedKW == null) expect((road.cheapest ?? road.fastest).stops.every((x) => x.charger.kw >= 150)).toBe(true);
-    else expect(document.querySelector('#notes')!.textContent).toContain('150 kW and faster');
+    else expect(document.querySelector('#notes')!.textContent).toContain('150 kW and up');
     click('#charger');
     // Earlier tests' pages still listen on this document, so take the newest dialog.
     const d = [...document.querySelectorAll('dialog')].at(-1)!;
@@ -212,6 +212,7 @@ describe('the page', () => {
     await settled(app);
     expect(app.trip.pinned.map((p) => p.id)).toEqual([id]);
     expect(document.querySelector(`[data-charge="${id}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-charge="${id}"] .pick`)!.textContent).toBe('Your pick');
     click('#ways [data-kw="0"]');
     await settled(app);
     expect(JSON.parse(localStorage.getItem('evp.v5.settings')!).minKW).toBe(0);

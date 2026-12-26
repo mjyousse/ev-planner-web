@@ -112,12 +112,13 @@ describe('whole trips on the real highway map', () => {
   });
 
   it('puts a road that keeps to the speed first, unless it takes far longer', () => {
-    const r = (minutes: number, usedKW?: number) => ({ usedKW, km: 500, fastest: { totalMinutes: minutes, totalCost: 20, totalKm: 500, detourKm: 0, stops: [] } }) as any;
+    const r = (minutes: number, usedKW?: number) => ({ usedKW, missed: [], km: 500, fastest: { totalMinutes: minutes, totalCost: 20, totalKm: 500, detourKm: 0, stops: [] } }) as any;
     expect(bestRoad([r(300, 150), r(340)], 'fastest', s)).toBe(1);
     expect(bestRoad([r(300, 150), r(340)], 'cheapest', s)).toBe(1);
     expect(bestRoad([r(860, 250), r(1030)], 'fastest', s)).toBe(0);
     expect(bestRoad([r(300, 150), r(500)], 'fastest', s)).toBe(0);
     expect(bestRoad([r(300, 50), r(310, 150)], 'fastest', s)).toBe(1);
     expect(bestRoad([r(300), r(290)], 'fastest', s)).toBe(1);
+    expect(bestRoad([r(300), { ...r(290), missed: [{ id: 1, name: 'x' }] }], 'fastest', s)).toBe(0);
   });
 });

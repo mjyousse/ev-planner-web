@@ -2,6 +2,7 @@ import maplibregl, { type GeoJSONSource, type LngLatLike, type Map as MLMap, typ
 import { fastDistanceKm, type LatLon } from '../engine/geo';
 import type { TripPlan } from '../engine/planner';
 import type { Station } from '../engine/pricing';
+import { powerText } from '../engine/speed';
 import { comparePrice } from '../engine/pricing';
 import type { Road } from '../session';
 import type { TripPoint } from '../store';
@@ -116,7 +117,7 @@ export class MapView {
     this.when(() => this.set('chargers', this.stations.filter((s) => this.usable.has(s.id)).map((s) => {
       const p = comparePrice(s);
       const color = s.price.source === 'estimate' ? '#8793A5' : p < 0.4 ? '#17A35C' : p < 0.55 ? '#C98A12' : '#C0341D';
-      return { type: 'Feature', properties: { id: s.id, color, near: this.near.has(s.id), kw: s.kwIsGuess ? '' : `${Math.round(s.kw)} kW` }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } };
+      return { type: 'Feature', properties: { id: s.id, color, near: this.near.has(s.id), kw: powerText(s) }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } };
     })));
   }
 

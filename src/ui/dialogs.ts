@@ -57,7 +57,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
       <div class="chips">${KNOWN_NETWORKS.map((n) => `<label><input type="checkbox" name="net" value="${esc(n)}"${s.networks.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
       <p class="hint plain">With none picked, it uses them all.</p>
       ${range('maxPrice', Math.round(s.maxPrice * 100), 0, 100, 5, 'Most you’d pay', '# cents/kWh', '0 means any price.')}
-      <p class="hint plain">Charger speed is on the trip itself, under Avoid.</p></fieldset>
+      <p class="hint plain">Charger speed is on the trip itself, next to Avoid.</p></fieldset>
     <fieldset><legend>Show</legend>${check('km', !s.miles, 'Kilometers and Celsius')}</fieldset>
     <button type="button" class="main" data-close>Done</button></form>`, 'options');
   const form = box.querySelector('form')!;
@@ -96,7 +96,7 @@ export const speedPicker = (min: number, attr: string) => `<div class="seg speed
 
 /** Chargers along the road in the order you pass them, to pick one by speed. */
 export async function pickCharger(o: { chargers: Charger[]; minKW: number; miles: boolean; inTrip: Set<number>; chosen: Set<number>; limits: boolean }): Promise<Charger | undefined> {
-  const { box, closed } = open('Add a charger', '<div data-speeds></div><div class="search"><input type="search" placeholder="Town, network or name" aria-label="Find a charger by town, network or name" autocomplete="off"></div><p class="hint plain" data-count role="status"></p><ul class="sites"></ul><button type="button" class="button" data-more hidden>Show more</button>', 'add');
+  const { box, closed } = open('Chargers on the way', '<div data-speeds></div><div class="search"><input type="search" placeholder="Town, network or name" aria-label="Find a charger by town, network or name" autocomplete="off"></div><p class="hint plain" data-count role="status"></p><ul class="sites"></ul><button type="button" class="button" data-more hidden>Show more</button>', 'add');
   const q = <T extends HTMLElement>(s: string) => box.querySelector<T>(s)!;
   // Each site once, where it's closest to the road.
   const once = new Map<number, Charger>();
@@ -108,11 +108,11 @@ export async function pickCharger(o: { chargers: Charger[]; minKW: number; miles
     const named = all.filter((c) => { const t = `${c.name} ${c.network} ${c.city} ${c.state}`.toLowerCase(); return words.every((w) => t.includes(w)); });
     const list = named.filter((c) => fastEnough(c, min)), fastest = Math.max(0, ...named.filter((c) => !c.kwIsGuess).map((c) => c.kw));
     q('[data-speeds]').innerHTML = speedPicker(min, 'data-speed');
-    q('[data-count]').textContent = list.length ? `${list.length} ${min ? `at ${speedText(min)}` : 'chargers'}, in the order you pass them.${o.limits ? ' Your network, price and dealer limits apply.' : ''}`
+    q('[data-count]').textContent = list.length ? `${list.length} ${min ? `at ${speedText(min)}` : 'chargers'}, in the order you pass them.${o.limits ? ' Your network and price limits apply.' : ''}`
       : !named.length ? 'Nothing along this road by that name.' : fastest ? `None along this road at ${speedText(min)}. The fastest here is ${Math.round(fastest)} kW.` : `None along this road at ${speedText(min)}.`;
     q('.sites').innerHTML = list.slice(0, show).map((c) => {
-      const off = c.detourKm > 0.8 ? `, ${distance(c.detourKm, o.miles)} off the road` : '', tag = o.chosen.has(c.id) ? 'You added this one' : o.inTrip.has(c.id) ? 'Already a stop in this plan' : '';
-      return `<li><button type="button" data-pick="${c.id}"${o.chosen.has(c.id) ? ' disabled' : ''}><span class="kw">${c.kwIsGuess ? '<small>not listed</small>' : `${Math.round(c.kw)}<small>kW</small>`}</span><span class="body"><b>${esc(c.name)}</b><small>${esc([...new Set([c.network, c.city])].filter(Boolean).join(', '))}</small><small>${distance(c.routeKm, o.miles)} in${off}</small>${tag ? `<small class="tag">${tag}</small>` : ''}</span><span class="cost"><b>${rateText(c.price)}</b><small>${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small></span></button></li>`;
+      const off = c.detourKm > 0.8 ? `, ${distance(c.detourKm, o.miles)} off the road` : '', tag = o.chosen.has(c.id) ? 'Your pick' : o.inTrip.has(c.id) ? 'Already a stop in this plan' : '';
+      return `<li><button type="button" data-pick="${c.id}"${o.chosen.has(c.id) ? ' disabled' : ''}><span class="kw">${c.kwIsGuess ? '~' : ''}${Math.round(c.kw)}<small>kW</small></span><span class="body"><b>${esc(c.name)}</b><small>${esc([...new Set([c.network, c.city])].filter(Boolean).join(', '))}</small><small>${esc(c.plugs.map((p) => (p === 'CCS1' ? 'CCS' : p)).join(' and ') || 'Plug not listed')}</small><small>${distance(c.routeKm, o.miles)} in${off}</small>${tag ? `<small class="tag">${tag}</small>` : ''}</span><span class="cost"><b>${rateText(c.price)}</b><small>${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small>${o.chosen.has(c.id) ? '' : '<small class="tag">Charge here</small>'}</span></button></li>`;
     }).join('');
     q('[data-more]').hidden = list.length <= show;
   };

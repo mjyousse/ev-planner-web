@@ -37,7 +37,7 @@ export interface TripOptions {
 
 export interface CheaperPick { netSavings: number; extraKm: number; extraMinutes: number }
 
-export type Caution = { kind: 'filters' | 'corridor' | 'dealer' | 'full' | 'tesla'; text: string };
+export type Caution = { kind: 'filters' | 'limits' | 'pick' | 'corridor' | 'dealer' | 'full' | 'tesla'; text: string };
 
 export interface TripResult {
   fastest: TripPlan;
@@ -49,6 +49,8 @@ export interface TripResult {
   nearby: Charger[];
   /** Set when the speed asked for left no way through: the choice this plan settled for, 0 for any speed. */
   usedKW?: number;
+  /** Chargers the driver picked that this road can't stop at. */
+  missed: { id: number; name: string }[];
 }
 
 const clean = (s?: string | null) => s?.trim() || undefined;
@@ -140,8 +142,21 @@ function heads(route: DrivingRoute, km: number, [north, east]: [number, number])
   return (b.lat - a.lat) * north + (b.lon - a.lon) * Math.cos((a.lat * Math.PI) / 180) * east;
 }
 
-/** Plans one route both ways, fastest and cheapest, and loosens the limits in a sensible order when nothing fits. */
+/** Plans one route. A charger the driver picked that can't be fitted in is left out, and the result says which. */
 export function planTrip(req: TripRequest, stations: Station[]): TripResult {
+  const name = (id: number) => ({ id, name: stations.find((s) => s.id === id)?.name ?? 'the charger you picked' });
+  try { return planOnce(req, stations); } catch (e) {
+    if (!(e instanceof UnreachableError) || !req.pinned.length) throw e;
+    const tries = req.pinned.length > 1 ? [...req.pinned.map((p) => [p]), req.pinned] : [req.pinned];
+    for (const out of tries) {
+      try { const r = planOnce({ ...req, pinned: req.pinned.filter((p) => !out.includes(p)) }, stations); return { ...r, missed: [...r.missed, ...out.map((p) => name(p.id))] }; } catch (x) { if (!(x instanceof UnreachableError)) throw x; }
+    }
+    throw e;
+  }
+}
+
+/** Both ways, fastest and cheapest, loosening the limits in a sensible order when nothing fits. */
+function planOnce(req: TripRequest, stations: Station[]): TripResult {
   const { route, options: o } = req;
   const v = o.vehicle;
   const locator = new RouteLocator(route.points, FAR_KM);
@@ -167,7 +182,7 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
   };
 
   // Each step gives up a little more, least harmful first. Battery margins go last, and the caller decides those.
-  type Step = { input: Partial<PlannerInput>; loose?: boolean; kw?: number };
+  type Step = { input: Partial<PlannerInput>; loose?: boolean; kw?: number; price?: boolean };
   const steps: Step[] = [{ input: {} }];
   let most = -1;
   const add = (chargers: Charger[], extra: Omit<Step, 'input'> = {}) => {
@@ -179,24 +194,30 @@ export function planTrip(req: TripRequest, stations: Station[]): TripResult {
   add(filtered);
   add(allowed(o.minKW, true));
   if (!o.strict) {
+    // The price goes before the speed does.
+    const networks = (min: number) => all.filter((c) => pins.has(c.id) || (inNetworks(c.network, o.networks) && fastEnough(c, min)));
+    if (o.maxPricePerKWh) add(networks(o.minKW), { price: true });
     // Slower chargers come one choice at a time, so the trip stays as close as it can to the speed asked for.
     let had = filtered.length;
     for (const kw of SPEEDS.filter((x) => x < o.minKW).reverse()) { const list = allowed(kw); most = had; add(list, { kw }); add(allowed(kw, true), { kw }); had = list.length; }
-    // Then the networks and the price go, with the speed kept first.
-    most = allowed(o.minKW, true).length;
+    if (o.maxPricePerKWh && o.minKW) { most = -1; add(networks(0), { price: true, kw: 0 }); }
+    // The networks go last, with the speed kept first.
+    most = networks(o.minKW).length;
     if (o.minKW) add(all.filter((c) => pins.has(c.id) || fastEnough(c, o.minKW)), { loose: true });
-    most = allowed(0, true).length;
+    most = networks(0).length;
     add(all, { loose: true, kw: o.minKW ? 0 : undefined });
   }
-  let first: unknown, fastest: TripPlan | undefined, used: PlannerInput = base, loose = false, usedKW: number | undefined;
+  let first: unknown, fastest: TripPlan | undefined, used: PlannerInput = base, loose = false, usedKW: number | undefined, price = false;
   for (const s of steps) {
-    try { used = { ...base, ...s.input }; fastest = plan(used); loose = !!s.loose; usedKW = s.kw; break; } catch (e) { if (!(e instanceof UnreachableError)) throw e; first ??= e; }
+    try { used = { ...base, ...s.input }; fastest = plan(used); loose = !!s.loose; usedKW = s.kw; price = !!s.price; break; } catch (e) { if (!(e instanceof UnreachableError)) throw e; first ??= e; }
   }
   if (!fastest) throw first;
 
   const cautions: Caution[] = [];
   if (loose) cautions.push({ kind: 'filters', text: 'Your charger filters left no way through, so this trip ignores some of them.' });
-  const result: TripResult = { fastest, cautions, nearby: all, usedKW };
+  if (price) cautions.push({ kind: 'limits', text: usedKW === 0 ? 'No trip fits both your price and speed limits, so this one uses neither.' : 'No trip works under your price limit, so this one goes over it.' });
+  const onRoad = new Set(all.map((c) => c.id)), missed = req.pinned.filter((p) => !onRoad.has(p.id)).flatMap((p) => { const s = stations.find((x) => x.id === p.id); return s ? [{ id: s.id, name: s.name }] : []; });
+  const result: TripResult = { fastest, cautions, nearby: all, usedKW, missed };
   const chargers = used.chargers === base.chargers ? filtered : used.chargers;
   // Money first: about free time at first, then more value on time until the extra minutes fit the limit.
   for (const vot of [1, 4, 8, 14, 22, 32, 45]) {

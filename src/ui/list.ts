@@ -95,11 +95,10 @@ function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {
   const plug = plugToUse(c.plugs, v.port, v.adapters);
   const tod = x.price.timeOfDay?.filter((t) => t.price_per_kwh != null).map((t) => `${esc(hour(t.start))} to ${esc(hour(t.end))} $${t.price_per_kwh!.toFixed(2)}`).join(', ');
   const priceNote = x.price.source === 'estimate' ? 'No price listed. This is typical for the network.' : `${esc(x.price.sourceName ?? '')}${x.price.updated ? `, last changed ${feedDay(x.price.updated)}` : ''}`;
-  const chosen = pinned ? 'You picked this one.' : '';
   return `<li class="charge" data-charge="${c.id}">
     <button type="button" class="head" data-act="open" data-id="${c.id}" aria-expanded="${open}">
       <span class="sign">${n}</span>
-      <span class="body"><b class="name">${esc(c.name)}</b><small>${esc(sameName(c.name, c.network) ? c.city : c.network)}, ${powerText(c)}, ${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small></span>
+      <span class="body"><b class="name">${esc(c.name)}</b><small>${esc(sameName(c.name, c.network) ? c.city : c.network)}, ${powerText(c)}, ${c.stalls} stall${c.stalls === 1 ? '' : 's'}</small>${pinned ? '<small class="pick">Your pick</small>' : ''}</span>
       <span class="cost"><b>${x.cost < 0.005 ? 'Free' : money(x.cost)}</b><small>${rateText(x.price)}${x.price.source === 'estimate' ? ' est.' : ''}</small></span>
       <span class="run"><span class="facts"><span>${time}</span><span>${pct(x.arriveSoC)} to ${pct(x.departSoC)}</span><span>${duration(x.chargeMinutes)}</span></span>
         <span class="cell" aria-hidden="true"><i style="left:${x.arriveSoC}%;width:${x.departSoC - x.arriveSoC}%"></i><u style="width:${x.arriveSoC}%"></u></span></span></button>
@@ -109,8 +108,7 @@ function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {
       <dl>${row('Address', esc([c.address, c.city, c.state].filter(Boolean).join(', ')))}${row('Plug', plug && esc(plug))}${row('Price', `${rateText(x.price)}. ${priceNote}`)}${row('By time', tod)}${row('Fees', feesText(x.price))}
         ${row('Members', x.price.memberPrice != null && x.price.memberPrice !== x.price.perKWh ? `$${x.price.memberPrice.toFixed(2)}/kWh${isTeslaSite(c.network) ? ' with Tesla’s membership' : ''}` : undefined)}${row('Hours', c.hours && esc(c.hours))}
         ${row('Check', unsure ? 'Tesla hasn’t confirmed this site takes other cars. Look in their app before you count on it.' : undefined)}${row('Nearby', Array.isArray(near) ? (near.length ? esc(near.join(', ')) : 'Nothing mapped within a short walk') : near === 'asking' ? 'Looking' : near === 'failed' ? 'Didn’t load. Try again in a minute.' : undefined)}</dl>
-      ${chosen ? `<p class="hint plain">${chosen}</p>` : ''}
-      <div class="acts"><button type="button" data-act="skip" data-id="${c.id}">Skip this one</button>${pinned ? '' : `<button type="button" data-act="keep" data-id="${c.id}">Always stop here</button>`}<button type="button" data-act="see" data-id="${c.id}">See on map</button>${near ? '' : `<button type="button" data-act="food" data-id="${c.id}">Food nearby</button>`}</div></div>` : ''}</li>`;
+      <div class="acts"><button type="button" data-act="skip" data-id="${c.id}">${pinned ? 'Don’t stop here' : 'Skip this one'}</button>${pinned ? '' : `<button type="button" data-act="keep" data-id="${c.id}">Always stop here</button>`}<button type="button" data-act="see" data-id="${c.id}">See on map</button>${near ? '' : `<button type="button" data-act="food" data-id="${c.id}">Food nearby</button>`}</div></div>` : ''}</li>`;
 }
 
 const sameName = (a: string, b: string) => a.toLowerCase().includes(b.toLowerCase().split(' ')[0]);
