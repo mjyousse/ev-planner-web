@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.0 (2026-12-27)
+
+**Your exact car, from 1,309 versions**
+- The car list went from 17 to 1,309 versions, model years 2017 to 2027, from 33 makes. Each year, trim, drive and wheel size with its own EPA rating is its own pick. The Model Y alone has 26.
+- Search with any words, like "2024 model y awd", or go make, model, year, version.
+- Each car starts from its EPA rating, and shows its MPGe and rated range. Battery size and charging speed are estimates, and say so.
+- Choose what plans start from: the EPA figure, or your own number, typed in miles per kWh or kWh per 100 km. It's kept for each car, says how far it is from the EPA figure, and stays saved when you switch back.
+- Cars from 2024 and earlier start with the plug they came with. 2025 and later start with NACS.
+- The car you had stays picked, with your port and adapters. The EV9 GT-Line AWD, Ioniq 5 AWD 2025 and Model Y Premium AWD 2026 now use their EPA figures, so their plans change by a few percent.
+- Missing for now: a 2026 Ioniq 6, Audi Q6 and A6, because no EPA rating for them turned up. Pick the 2025 one.
+
 ## 0.14.0 (2026-12-27)
 
 **Every road from the side**

@@ -13,7 +13,7 @@ import { NoWayError, planOf, Session, showRoad, suggest, tollOf, type Planned, t
 import { ALREADY, whyEfficient } from './engine/efficient';
 import { profileOf, scaleOf, spotOn, stretch, type Profile, type Scale } from './engine/profile';
 import { hillsOf, MIN_HILL_M } from './engine/slopes';
-import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadSide, loadTrip, moved, newTrip, point, saveSettings, saveSide, saveTrip, shorterOrder, vehicleOf, MODES, type Mode, type Settings, type Trip, type TripPoint } from './store';
+import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadSide, loadTrip, moved, newTrip, ownUse, point, saveSettings, saveSide, saveTrip, shorterOrder, vehicleOf, MODES, type Mode, type Settings, type Trip, type TripPoint } from './store';
 import { timeline, zoneAt, type Block } from './timeline';
 import { editSettings, MODE_NAME, pickCharger, pickLeave, sendTrip, speedPicker } from './ui/dialogs';
 import { listHTML } from './ui/list';
@@ -239,6 +239,8 @@ export class App {
     $('back').hidden = pts.length < 2;
     $('charger').hidden = !this.planned || this.stale;
     $('car').innerHTML = `${icon('car')}<span>${esc(vehicleOf(this.settings).name)}</span>`;
+    const mine = ownUse(this.settings);
+    $('car').title = `Plans use ${mine ? `your own ${this.settings.miles ? `${(1000 / mine / 1.609344).toFixed(1)} mi/kWh` : `${(mine / 10).toFixed(1)} kWh/100 km`}` : 'the rated figure'} for this car`;
   }
 
   private sign(n = this.now()) {

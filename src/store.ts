@@ -1,7 +1,8 @@
 import type { LatLon } from './engine/geo';
 import type { Plug } from './engine/plugs';
 import type { PinnedCharger } from './engine/planner';
-import { BUILT_INS, EV9_GTLINE, type VehicleProfile } from './engine/vehicles';
+import { carById } from './engine/cars';
+import { EV9_GTLINE, type VehicleProfile } from './engine/vehicles';
 import { snapSpeed } from './engine/speed';
 import type { Avoid, Place } from './services/net';
 
@@ -43,6 +44,10 @@ export interface Settings {
   speedPct: number;
   maxMph: number;
   usePct: number;
+  /** What the driver says a car really uses, Wh per km from the battery, by car. It takes the place of the EPA figure. */
+  own: Record<string, number>;
+  /** Cars planned with the EPA figure although the driver typed their own, which stays saved. */
+  byEpa: Record<string, boolean>;
   avoid: Avoid;
   miles: boolean;
   /** Pays tolls with a tag like E-ZPass or TxTag, which costs less than the bill by mail. */
@@ -53,7 +58,7 @@ export interface Settings {
 
 export const DEFAULTS: Settings = {
   vehicleId: EV9_GTLINE.id, port: {}, minSoC: 10, maxSoC: 90, stopsBias: 0.75, cheapestMaxExtra: 60, operatingCostPerMile: 0.2, skipDealers: true, preferBigger: true,
-  networks: [], maxPrice: 0, minKW: 0, teslaMember: false, weather: true, speedPct: 100, maxMph: 80, usePct: 100, avoid: { tolls: false, highways: false, ferries: false }, miles: true, tollTag: true, startWith: 'cheapest',
+  networks: [], maxPrice: 0, minKW: 0, teslaMember: false, weather: true, speedPct: 100, maxMph: 80, usePct: 100, own: {}, byEpa: {}, avoid: { tolls: false, highways: false, ferries: false }, miles: true, tollTag: true, startWith: 'cheapest',
 };
 
 const read = <T>(k: string): T | undefined => { try { return JSON.parse(localStorage.getItem(k) ?? 'null') ?? undefined; } catch { return undefined; } };
@@ -61,7 +66,7 @@ const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.st
 
 export const loadSettings = (): Settings => {
   const s = { ...DEFAULTS, ...read<Partial<Settings>>('evp.v5.settings') };
-  if (!BUILT_INS.some((v) => v.id === s.vehicleId)) s.vehicleId = DEFAULTS.vehicleId;
+  if (!carById(s.vehicleId)) s.vehicleId = DEFAULTS.vehicleId;
   s.minKW = snapSpeed(s.minKW);
   if (!MODES.includes(s.startWith)) s.startWith = DEFAULTS.startWith;
   return s;
@@ -86,10 +91,13 @@ export const newTrip = (mode: Mode = 'cheapest'): Trip => ({ points: [null, null
 let n = 0;
 export const point = (p: Place, extra: Partial<TripPoint> = {}): TripPoint => ({ name: p.name, detail: p.detail, lat: p.lat, lon: p.lon, dwell: 0, ...extra, key: `p${Date.now().toString(36)}${n++}` });
 
+/** The driver's own figure for a car, Wh per km, when plans use it. */
+export const ownUse = (s: Settings, id = s.vehicleId): number | undefined => (s.byEpa[id] ? undefined : s.own[id]);
+
 export const vehicleOf = (s: Settings): VehicleProfile => {
-  const v = BUILT_INS.find((b) => b.id === s.vehicleId) ?? EV9_GTLINE;
-  const p = s.port[v.id];
-  return p ? { ...v, port: p.port, adapters: p.adapters.filter((a) => a !== p.port) } : v;
+  const v = carById(s.vehicleId) ?? carById(DEFAULTS.vehicleId)!;
+  const p = s.port[v.id], own = ownUse(s, v.id);
+  return { ...v, ...(p && { port: p.port, adapters: p.adapters.filter((a) => a !== p.port) }), ...(own && { referenceWhPerKm: own }) };
 };
 
 /** Where a new stop fits with the least extra distance, never before the start or after the destination. */
@@ -147,7 +155,7 @@ export function decodeTrip(text: string): { trip: Trip; vehicleId?: string; avoi
     if (points.length < 2) return undefined;
     const ids = (x: unknown) => (Array.isArray(x) ? x : []);
     return {
-      vehicleId: BUILT_INS.some((b) => b.id === v.v) ? v.v : undefined,
+      vehicleId: typeof v.v === 'string' && carById(v.v) ? v.v : undefined,
       avoid: Array.isArray(v.n) ? { tolls: !!v.n[0], highways: !!v.n[1], ferries: !!v.n[2] } : undefined,
       minKW: typeof v.k === 'number' ? snapSpeed(v.k) : undefined,
       trip: { ...newTrip(), points, startSoC: num(v.s, 5, 100, 90), arriveSoC: num(v.a, 0, 90, 15), leaveAt: v.l > Date.now() ? v.l : null, mode: MODES[v.m] ?? 'cheapest',

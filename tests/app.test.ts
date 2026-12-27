@@ -243,6 +243,37 @@ describe('the page', () => {
     expect(document.querySelector('.send svg.qr path')!.getAttribute('d')!.length).toBeGreaterThan(500);
   });
 
+  it('picks a car step by step, and plans with the figure you type for it', async () => {
+    await open(['San Antonio', 'Miami']);
+    const kWh = () => { const r = app.planned!.roads[app.planned!.road], p = (r.cheapest ?? r.fastest)!; return p; };
+    const before = JSON.stringify(kWh());
+    click('#car');
+    const box = [...document.querySelectorAll('dialog')].at(-1)!, tap = (q: string) => box.querySelector<HTMLButtonElement>(q)!.click(), note = () => box.querySelector('[data-own]')!.textContent!;
+    expect(box.querySelector('[data-car]')!.textContent).toContain('82 MPGe, 91 city and 72 highway. Rated 280 mi. Battery 99.8 kWh (96 usable)');
+    expect(note()).toContain('the EPA figure, about 2.5 mi/kWh at 62 mph');
+    expect(box.querySelector<HTMLElement>('[data-ownline]')!.hidden).toBe(true);
+    tap('[data-change]'); tap('[data-next="Kia"]'); tap('[data-next="EV6"]'); tap('[data-next="2023"]');
+    expect(box.querySelectorAll('[data-id]').length).toBe(5);
+    tap('[data-back="0"]'); tap('[data-next="Kia"]'); tap('[data-next="EV9"]'); tap('[data-next="2026"]'); tap('[data-id="kia-ev9-gtline-awd-2026"]');
+    expect(box.querySelector<HTMLElement>('[data-picker]')!.hidden).toBe(true);
+    const own = box.querySelector<HTMLInputElement>('[name=own]')!, type = (v: string) => { own.value = v; own.dispatchEvent(new Event('input', { bubbles: true })); };
+    tap('[data-use=own]'); expect(note()).toContain('Until you type one, plans use the EPA figure');
+    type('40'); expect(note()).toContain('doesn\'t look like');
+    type('2.0'); expect(note()).toContain('Plans start from yours, 25% worse than the EPA figure of 2.5 mi/kWh');
+    box.close();
+    await new Promise((r) => setTimeout(r, 30)); await settled(app);
+    expect(app.settings.own['kia-ev9-gtline-awd-2026']).toBeCloseTo(310.7, 0);
+    expect(JSON.stringify(kWh())).not.toBe(before);
+    click('#car');
+    const again = [...document.querySelectorAll('dialog')].at(-1)!;
+    expect(again.querySelector<HTMLInputElement>('[name=own]')!.value).toBe('2.0');
+    // Going back to the EPA figure keeps the number for next time.
+    again.querySelector<HTMLButtonElement>('[data-use=epa]')!.click(); again.close();
+    await new Promise((r) => setTimeout(r, 30)); await settled(app);
+    expect(JSON.stringify(kWh())).toBe(before);
+    expect(app.settings.own['kia-ev9-gtline-awd-2026']).toBeCloseTo(310.7, 0);
+  });
+
   it('says a Supercharger takes your Kia, and swaps to a Tesla’s own prices when the car changes', async () => {
     await open(['San Antonio', 'Miami']);
     const at = (a: App) => { const r = a.planned!.roads[a.planned!.road]; return (r.cheapest ?? r.fastest).stops; };
@@ -251,9 +282,13 @@ describe('the page', () => {
     click(`[data-charge="${x.charger.id}"] .head`);
     expect(document.querySelector(`[data-charge="${x.charger.id}"]`)!.textContent).toContain('Takes other brands, your Kia EV9 included. Start the charge in the Tesla app.');
     click('#car');
-    const box = [...document.querySelectorAll('dialog')].at(-1)!, form = box.querySelector('form')!, model = form.elements.namedItem('vehicleId') as HTMLSelectElement;
+    const box = [...document.querySelectorAll('dialog')].at(-1)!, form = box.querySelector('form')!, pick = (q: string) => form.querySelector<HTMLButtonElement>(q)!;
     expect(form.querySelector<HTMLElement>('[data-member]')!.hidden).toBe(false);
-    model.value = 'tesla-modely-premium-awd-2026'; model.dispatchEvent(new Event('input', { bubbles: true }));
+    pick('[data-change]').click();
+    const search = form.querySelector<HTMLInputElement>('[data-picker] input')!;
+    search.value = 'model y 2026 premium awd'; search.dispatchEvent(new Event('input', { bubbles: true }));
+    pick('[data-id="tesla-modely-premium-awd-2026"]').click();
+    expect(form.querySelector('.mycar')!.textContent).toContain('Tesla Model Y');
     expect(form.querySelector<HTMLElement>('[data-member]')!.hidden).toBe(true);
     box.close();
     await new Promise((r) => setTimeout(r, 30)); await settled(app);
