@@ -7,7 +7,7 @@
 - The labels keep off the stop numbers, the other roads and each other, and find a new spot when you move the map.
 - On trips with more than four charges, the stop numbers are small while the whole trip is on screen and grow as you zoom in.
 - The button that shows the whole trip fits every road, not only yours.
-- On a phone, the green sign is shorter, so more of the plan shows under the map.
+- On a phone, the blue sign is shorter, so more of the plan shows under the map.
 
 ## 0.11.0 (2026-12-26)
 
