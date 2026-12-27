@@ -219,6 +219,7 @@ export class App {
       const tag = (r: Road, id: string): OtherRoad => ({ id, coords: r.coords, miles: distance(r.km, this.settings.miles), time: duration(planOf(r, this.trip.mode).totalMinutes) });
       // While something is held, the road as it was stays on the map to compare with.
       const lines = this.peek && this.planned ? [tag(this.planned.roads[this.planned.road], 'r')] : [...n.p.roads.flatMap((r, i) => (i === n.p.road ? [] : [tag(r, `r${i}`)])), ...this.others().map((o, i) => tag(o.road, `o${i}`))];
+      if (lines.length && !this.peek) lines.unshift({ ...tag(n.p.roads[n.p.road], ''), chosen: true });
       this.shown = n.p.points; this.map.show(n.p.points, n.p.roads[n.p.road], n.plan, lines);
       if (this.peek) this.map.tell(gapText(this.peekGap(n.p.roads[n.p.road], n.plan), this.settings.miles));
     }

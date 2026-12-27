@@ -7,6 +7,7 @@ import { comparePrice } from '../engine/pricing';
 import type { Road } from '../session';
 import type { TripPoint } from '../store';
 import { ROUTE } from './look';
+import { placeTags, type Box, type Px } from './tags';
 import { esc } from '../format';
 
 export interface MapEvents {
@@ -25,24 +26,14 @@ export interface MapEvents {
 }
 
 /** A road that isn't chosen, with what its label says. */
-export interface OtherRoad { id: string; coords: [number, number][]; miles: string; time: string }
+export interface OtherRoad { id: string; coords: [number, number][]; miles: string; time: string; chosen?: boolean }
 
 const NONE: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 const line = (coordinates: [number, number][], properties: Record<string, unknown> = {}): GeoJSON.Feature => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates } });
 
-/** The spot on a road farthest from the chosen one and from labels already placed. None when they run together. */
-export function farthest(road: [number, number][], chosen: [number, number][], taken: [number, number][] = []): [number, number] | undefined {
-  const thin = (c: [number, number][], n: number) => { const step = Math.max(1, Math.floor(c.length / n)); return c.filter((_, i) => i % step === 0); };
-  const near = thin(chosen, 500), gap = ([x, y]: [number, number], to: [number, number][]) => to.reduce((d, [a, b]) => Math.min(d, fastDistanceKm(y, x, b, a)), Infinity);
-  let best: [number, number] | undefined, far = 2;
-  for (const p of thin(road, 90)) { const d = Math.min(gap(p, near), gap(p, taken)); if (d > far) { far = d; best = p; } }
-  return best;
-}
-
 export class MapView {
   readonly map?: MLMap;
   private pins: maplibregl.Marker[] = [];
-  private labels: maplibregl.Marker[] = [];
   private ghost?: maplibregl.Marker;
   private spot?: maplibregl.Marker;
   private stations: Station[] = [];
@@ -67,7 +58,7 @@ export class MapView {
       const d = document.createElement('div');
       d.className = 'maplibregl-ctrl maplibregl-ctrl-group whole';
       d.innerHTML = '<button type="button" aria-label="Show the whole trip" title="Show the whole trip"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>';
-      d.onclick = () => { if (this.road) this.fit(this.road.coords.filter((_, i, a) => i % 40 === 0 || i === a.length - 1)); };
+      d.onclick = () => { if (this.road) this.fit([this.road.coords, ...(this.last?.[3] ?? []).map((o) => o.coords)].flatMap((c) => c.filter((_, i, a) => i % 40 === 0 || i === a.length - 1))); };
       return d;
     }, onRemove: () => {} }, 'bottom-right');
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
@@ -81,6 +72,8 @@ export class MapView {
       for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) out.push({ lat: b.getSouth() + ((b.getNorth() - b.getSouth()) * i) / 4, lon: b.getWest() + ((b.getEast() - b.getWest()) * j) / 4 });
       on.look(out);
     });
+    m.on('moveend', () => this.placeLabels());
+    m.on('zoom', () => this.sizeStops());
     if (cities.length) { this.nameCities(); m.on('moveend', () => this.nameCities()); }
   }
 
@@ -124,8 +117,10 @@ export class MapView {
   // The trip
 
   private last?: [TripPoint[], Road, TripPlan, OtherRoad[]];
-  show(points: TripPoint[], road: Road, plan: TripPlan, others: OtherRoad[]) {
-    this.last = [points, road, plan, others];
+  /** `others` are the gray roads. A label for the chosen one comes with them when there's something to compare. */
+  show(points: TripPoint[], road: Road, plan: TripPlan, tags: OtherRoad[]) {
+    const others = tags.filter((o) => !o.chosen);
+    this.last = [points, road, plan, tags];
     this.road = road;
     this.near = new Set(road.nearby.map((c) => c.id));
     this.dots();
@@ -137,26 +132,58 @@ export class MapView {
       this.set('rubber', []);
       this.map!.setPaintProperty('ribbon', 'line-opacity', 1);
     });
+    this.sizeStops();
     if (!this.holding) this.place(points, plan);
-    this.label(others, road.coords);
+    this.label(tags);
   }
 
-  /** Miles and time on each other road, where it is farthest from the chosen one. Clicking takes that road. */
-  private label(others: OtherRoad[], chosen: [number, number][]) {
-    this.labels.splice(0).forEach((l) => l.remove());
-    const spots: [number, number][] = [];
-    for (const o of others) {
-      const at = this.map && farthest(o.coords, chosen, spots);
-      if (!at) continue;
-      spots.push(at);
-      const el = document.createElement('button');
-      el.type = 'button'; el.className = 'road-tag';
-      el.innerHTML = `<b>${esc(o.miles)}</b><span>${esc(o.time)}</span>`;
-      el.setAttribute('aria-label', `Take this road instead: ${o.miles}, ${o.time}`);
-      el.title = 'Take this road instead';
-      el.addEventListener('click', (e) => { e.stopPropagation(); this.on.pickRoad(o.id); });
-      this.labels.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(at).addTo(this.map!));
+  private tags: { road: OtherRoad; el: HTMLElement; pin: maplibregl.Marker }[] = [];
+  /** Miles and time on every road when there's more than one. Clicking takes that road. */
+  private label(roads: OtherRoad[]) {
+    this.tags.splice(0).forEach((t) => t.pin.remove());
+    if (!this.map) return;
+    for (const road of roads) {
+      const el = document.createElement(road.chosen ? 'div' : 'button');
+      el.className = `road-tag${road.chosen ? ' chosen' : ''}`;
+      el.innerHTML = `<b>${esc(road.miles)}</b><span>${esc(road.time)}</span>`;
+      if (!road.chosen) {
+        (el as HTMLButtonElement).type = 'button';
+        el.setAttribute('aria-label', `Take this road instead: ${road.miles}, ${road.time}`);
+        el.title = 'Take this road instead';
+        el.addEventListener('click', (e) => { e.stopPropagation(); this.on.pickRoad(road.id); });
+      }
+      el.style.visibility = 'hidden';
+      this.tags.push({ road, el, pin: new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(road.coords[0]).addTo(this.map) });
     }
+    this.placeLabels();
+  }
+  /** Puts each label beside its road, where the other roads and the stops leave room. Worked out again after every move. */
+  private placeLabels() {
+    const m = this.map;
+    if (!m || !this.tags.length) return;
+    const frame = m.getContainer().getBoundingClientRect(), view = { x: 0, y: 0, w: frame.width, h: frame.height };
+    const box = (el: Element): Box => { const r = el.getBoundingClientRect(); return { x: r.left - frame.left, y: r.top - frame.top, w: r.width, h: r.height }; };
+    const stops = [...this.pins.map((p) => p.getElement()), ...m.getContainer().querySelectorAll('.maplibregl-ctrl-group')].map(box);
+    const roads = this.tags.map(({ road, el }) => {
+      const step = Math.max(1, Math.floor(road.coords.length / 1500));
+      return { line: road.coords.filter((_, i, a) => i % step === 0 || i === a.length - 1).map((c): Px => { const p = m.project(c); return [p.x, p.y]; }), w: el.offsetWidth, h: el.offsetHeight };
+    });
+    placeTags(roads, stops, view).forEach((spot, i) => {
+      const { el, pin } = this.tags[i];
+      el.style.visibility = spot ? '' : 'hidden';
+      if (!spot) return;
+      pin.setLngLat(m.unproject(spot.at)).setOffset([spot.box.x + spot.box.w / 2 - spot.at[0], spot.box.y + spot.box.h / 2 - spot.at[1]]);
+    });
+  }
+
+  /** Stop numbers are small while a long trip is all on screen, and grow as you zoom in. */
+  private sizeStops() {
+    const m = this.map;
+    if (!m) return;
+    const z = Math.min(Math.max((m.getZoom() - 6) / 2.5, 0), 1), many = (this.last?.[2].stops.length ?? 0) > 4;
+    const box = m.getContainer();
+    box.style.setProperty('--stop', many ? z.toFixed(2) : '1');
+    box.classList.toggle('far', many && z < 0.5);
   }
 
   /** Says something next to the pin or the piece of road being held. */
@@ -168,7 +195,7 @@ export class MapView {
   }
 
   clear(points: (TripPoint | null)[]) {
-    this.label([], []);
+    this.label([]);
     this.last = undefined; this.road = undefined; this.near = new Set(); this.dots();
     this.when(() => { for (const s of ['others', 'ribbon', 'tolls', 'hit', 'rubber']) this.set(s, []); });
     this.place(points.filter((p): p is TripPoint => !!p), undefined, points);

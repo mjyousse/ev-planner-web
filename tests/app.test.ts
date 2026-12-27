@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('maplibre-gl', () => ({ default: { Map: class { constructor() { throw new Error('no WebGL here'); } }, Marker: class {}, NavigationControl: class {}, LngLatBounds: class {} } }));
 
 import { App, gapText, tidy } from '../src/app';
-import { farthest } from '../src/ui/map';
+import { placeTags, spots } from '../src/ui/tags';
 import { PAGE } from '../src/page';
 import { point, type Trip } from '../src/store';
 import { offline } from './helpers';
@@ -112,12 +112,29 @@ describe('the page', () => {
     expect(document.querySelector('.versus')).not.toBeNull();
   });
 
-  it('says a difference in words and signs, and finds where two roads part', () => {
+  it('says a difference in words and signs', () => {
     expect(gapText({ km: 40, minutes: 31, cost: -2.1 }, true)).toBe('+25 mi, +31 min, −$2.10');
     expect(gapText({ km: 0.1, minutes: 0.2, cost: 0 }, true)).toBe('About the same');
-    const straight = Array.from({ length: 101 }, (_, i) => [-97 + i / 50, 30] as [number, number]), bow = straight.map(([x, y], i) => [x, y + Math.sin((i / 100) * Math.PI)] as [number, number]);
-    expect(farthest(bow, straight)![0]).toBeCloseTo(-96, 1);
-    expect(farthest(straight, straight)).toBeUndefined();
+  });
+
+  it('puts each road’s miles beside its own road, off the stops and the other roads', () => {
+    const view = { x: 0, y: 0, w: 800, h: 600 }, size = { w: 80, h: 42 };
+    const top: [number, number][] = [[100, 300], [250, 150], [550, 150], [700, 300]], low: [number, number][] = [[100, 300], [250, 420], [550, 420], [700, 300]];
+    const stops = [200, 300, 400, 500, 600].map((x) => ({ x: x - 11, y: 409, w: 22, h: 22 }));
+    const got = placeTags([{ line: low, ...size }, { line: top, ...size }], stops, view);
+    const apart = (a: any, b: any) => a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h;
+    for (const [i, line] of [low, top].entries()) {
+      const { at, box } = got[i]!;
+      expect(stops.every((s) => apart(box, s))).toBe(true);
+      expect(box.x >= 0 && box.y >= 0 && box.x + box.w <= 800 && box.y + box.h <= 600).toBe(true);
+      expect(Math.min(...spots(line, view).map((p) => Math.hypot(p[0] - at[0], p[1] - at[1])))).toBeLessThan(1);
+      expect(spots([low, top][1 - i], view).every((p) => apart(box, { x: p[0], y: p[1], w: 0, h: 0 }))).toBe(true);
+    }
+    expect(apart(got[0]!.box, got[1]!.box)).toBe(true);
+    // The same road twice gets one label, on the chosen one. A road off screen gets none.
+    const twice = placeTags([{ line: top, ...size }, { line: top, ...size }], [], view);
+    expect([!!twice[0], twice[1]]).toEqual([true, undefined]);
+    expect(placeTags([{ line: top.map(([x, y]) => [x + 2000, y] as [number, number]), ...size }], [], view)).toEqual([undefined]);
   });
 
   it('moves a row with the arrow keys, and finds the shortest order', async () => {

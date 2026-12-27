@@ -196,12 +196,14 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 .pin.via { width: 17px; height: 17px; border-radius: 99px; background: #FFF; border: 4px solid #0B3C91; }
 .pin::before, .sign-pin::before { content: ''; position: absolute; inset: -9px; }
 .held { cursor: grabbing !important; filter: drop-shadow(0 6px 8px rgb(0 0 0 / .35)); }
-.sign-pin { display: flex; align-items: center; gap: 6px; background: #FFB800; color: #1A1300; border-radius: 9px; padding: 6px 9px 4px; box-shadow: 0 0 0 1.5px #0D1420, 0 2px 8px rgb(0 0 0 / .35); font: 700 13px/1.2 var(--num); white-space: nowrap; cursor: grab; }
-.sign-pin b { font-size: 16px; font-weight: 800; }
+.sign-pin { --s: var(--stop, 1); display: flex; align-items: center; gap: 6px; background: #FFB800; color: #1A1300; border-radius: calc(6px + 3px * var(--s)); min-width: calc(21px + 6px * var(--s)); justify-content: center; padding: calc(4px + 2px * var(--s)) calc(4px + 5px * var(--s)) calc(3px + 1px * var(--s)); box-shadow: 0 0 0 1.5px #0D1420, 0 2px 8px rgb(0 0 0 / .35); font: 700 13px/1.2 var(--num); white-space: nowrap; cursor: grab; }
+.sign-pin b { font-size: calc(11.5px + 4.5px * var(--s)); font-weight: 800; }
+.far .sign-pin span { display: none; }
 .sign-pin::after { content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -5px; border: 5px solid transparent; border-top-color: #0D1420; border-bottom: 0; }
-.road-tag { background: var(--surface); color: var(--ink); border-radius: 9px; padding: 5px 10px 4px; box-shadow: 0 0 0 1.5px #8793A5, 0 2px 8px rgb(0 0 0 / .25); font-size: 12.5px; line-height: 1.25; text-align: center; white-space: nowrap; cursor: pointer; z-index: 3; }
-.road-tag b { display: block; font: 800 15px/1.2 var(--num); } .road-tag span { color: var(--muted); }
-.road-tag:hover { box-shadow: 0 0 0 2.5px var(--accent), 0 3px 10px rgb(0 0 0 / .3); }
+.road-tag { background: #FFF; color: #0D1420; border-radius: 9px; padding: 6px 10px 5px; box-shadow: 0 0 0 1.5px #6B7789, 0 2px 8px rgb(0 0 0 / .3); font-size: 13px; line-height: 1.2; text-align: center; white-space: nowrap; cursor: pointer; z-index: 3; }
+.road-tag b { display: block; font: 800 17px/1.15 var(--num); } .road-tag span { color: #566173; }
+.road-tag.chosen { background: #0B3C91; color: #FFF; box-shadow: 0 0 0 1.5px #FFF, 0 2px 8px rgb(0 0 0 / .35); pointer-events: none; } .road-tag.chosen span { color: #DCE7FB; }
+button.road-tag:hover { box-shadow: 0 0 0 2.5px #1456C9, 0 3px 10px rgb(0 0 0 / .3); }
 .pin .say { position: absolute; left: 50%; bottom: calc(100% + 12px); transform: translateX(-50%); background: #0D1420; color: #FFF; font: 700 14px/1.2 var(--num); padding: 7px 11px 5px; border-radius: 9px; white-space: nowrap; pointer-events: none; }
 .spot { width: 20px; height: 20px; border-radius: 99px; border: 4px solid #0D1420; background: #FFF; pointer-events: none; }
 .spot span { position: absolute; left: 24px; top: -5px; background: #0D1420; color: #FFF; font-size: 13px; font-weight: 600; padding: 3px 9px; border-radius: 7px; white-space: nowrap; }
@@ -249,7 +251,8 @@ legend { float: left; width: 100%; font: 700 16px/1.2 var(--num); padding: 0; } 
   main { order: -1; height: 56dvh; position: sticky; top: 0; }
   .panel { overflow: visible; border-radius: 22px 22px 0 0; margin-top: -14px; padding-top: 16px; box-shadow: 0 -4px 18px rgb(0 0 0 / .14); min-height: 60dvh; }
   #bar { padding-bottom: 20px; }
-  .sign-pin { padding: 5px 8px 3px; } .sign-pin span { display: none; }
+  .sign-pin span { display: none; }
+  .face { padding: 14px 20px 13px; } .face h1 { font-size: 27px; } .face dl { margin-top: 9px; gap: 5px 14px; }
   .search input, .num input, select { font-size: 16px; }
   .place { padding-top: 13px; padding-bottom: 13px; }
 }
