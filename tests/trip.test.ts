@@ -28,6 +28,9 @@ describe('stations', () => {
     const open = (o: Partial<FeedStation>) => buildStations([tesla(1, o)], false)[0].openToOthers;
     expect([buildStations([roundRock], false)[0].openToOthers, buildStations([dothan], false)[0].openToOthers]).toEqual([false, true]);
     expect(open({ price_per_kwh: 0.6, member_price: 0.4, open_to_non_tesla: false })).toBe(true);
+    // Upgraded sites keep an old power in the listing, and still take others.
+    expect(open({ price_per_kwh: 0.6, member_price: 0.4, open_to_non_tesla: false, max_kw: 150 })).toBe(true);
+    expect(open({ price_per_kwh: 0.6, member_price: 0.4, open_to_non_tesla: false, max_kw: null })).toBeNull();
     expect(open({ price_per_kwh: 0.4, price_note: 'Tesla rate', open_to_non_tesla: true })).toBe(false);
     expect(open({ open_to_non_tesla: false, hours: 'NACS partner enabled.' })).toBe(false);
     expect(open({ price_source: 'none', hours: '24 hours daily. NACS partner enabled.' })).toBe(true);

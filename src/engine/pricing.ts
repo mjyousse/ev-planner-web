@@ -55,8 +55,9 @@ export const OLD_TESLA_KW = 150;
  * Whether a Tesla site takes other brands: true, false, or null when nothing in the feed says. Prices come first because
  * they're newer than the listing. Tesla only sets a price for other brands where it lets them charge.
  */
-export function openToOthers(f: Pick<FeedStation, 'member_price' | 'price_per_kwh' | 'price_note' | 'open_to_non_tesla' | 'hours'>, plugs: Plug[]): boolean | null {
-  if (f.member_price != null && f.price_per_kwh != null) return true;
+export function openToOthers(f: Pick<FeedStation, 'member_price' | 'price_per_kwh' | 'price_note' | 'open_to_non_tesla' | 'hours' | 'max_kw'>, plugs: Plug[]): boolean | null {
+  // Two sites have both prices, a listing that says Teslas only and no power. One's own Tesla page shows no price for others.
+  if (f.member_price != null && f.price_per_kwh != null) return f.open_to_non_tesla === false && !f.max_kw ? null : true;
   if (/tesla rate/i.test(f.price_note ?? '')) return false;
   if (f.open_to_non_tesla != null) return f.open_to_non_tesla;
   return /nacs partner/i.test(f.hours ?? '') || plugs.includes('CCS1') || null;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 (2026-12-27)
+
+- Two Superchargers in California, East Palo Alto and San Mateo Park Place, say "not confirmed" for other cars, because the listing and the prices disagree.
+
 ## 0.12.0 (2026-12-27)
 
 **Superchargers that take your car**
