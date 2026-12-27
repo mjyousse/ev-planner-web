@@ -194,6 +194,20 @@ describe('the page', () => {
     document.querySelectorAll<HTMLElement>('.roads button')[1].click();
     expect(p.roads[p.road]).not.toBe(on);
     expect(document.querySelector('.roads button small')!.textContent).toBe('Suggested'); expect(document.querySelector('#ways .hint.plain')?.textContent ?? '').not.toMatch(/energy/);
+    // The same roads from the side, in the same order. Picking one takes it, and the pointer reads a spot off it.
+    const sides = () => [...document.querySelectorAll<HTMLElement>('#profile .side')], strips = () => sides().map((x) => x.querySelector<HTMLElement>('.strip')!);
+    expect(sides().map((x) => x.querySelector('b')!.textContent)).toEqual([...document.querySelectorAll('.roads button > b')].map((x) => x.textContent));
+    expect(document.querySelectorAll('#ways .sides .side')).toHaveLength(sides().length); expect(sides()[0].textContent).toMatch(/Suggested.*\d kWh, \d\.\d mi\/kWh/);
+    sides()[0].click();
+    expect(p.roads[p.road]).toBe(on); expect(sides()[0].getAttribute('aria-pressed')).toBe('true');
+    strips()[0].getBoundingClientRect = () => ({ left: 0, width: 1000 }) as DOMRect;
+    strips()[0].dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 300 } as any));
+    expect(strips()[0].querySelector('.read')!.textContent).toMatch(/^\d+ mi in, [\d,]+ ft, .*(mi\/kWh|energy back)$/);
+    document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true } as any));
+    expect(document.querySelector('.read')).toBeNull();
+    click('#profile [data-act=side]');
+    expect(sides()).toHaveLength(0); expect(localStorage.getItem('evp.v5.side')).toBe('false');
+    click('#profile [data-act=side]');
     click('[data-mode=fastest]');
     expect(p.roads[p.road].fastest.totalMinutes).toBe(Math.min(...p.roads.map((r) => r.fastest.totalMinutes)));
     expect(p.roads.some((r) => r.calm)).toBe(false);

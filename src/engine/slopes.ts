@@ -20,7 +20,7 @@ const heightOf = (p: RoutePoint) => p.groundM ?? p.elevationM;
 export const smooth = (p: RoutePoint[]): number[] => p.map((x, i) => (i === 0 || i === p.length - 1 ? heightOf(x) : (heightOf(p[i - 1]) + 2 * heightOf(x) + heightOf(p[i + 1])) / 4));
 
 /** Height at any km. Fast when asked in order. */
-function heights(r: DrivingRoute): (km: number) => number {
+export function heights(r: DrivingRoute): (km: number) => number {
   const p = r.points, h = smooth(p);
   let at = 0;
   return (x) => {

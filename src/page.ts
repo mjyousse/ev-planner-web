@@ -18,4 +18,4 @@ export const PAGE = `
     <button type="button" class="round" data-act="options" aria-label="Car and trip options">{tune}</button><button type="button" class="main" data-act="send" id="send" disabled>{phone}Send to phone</button></footer>
   <p class="fine">Prices come from DCFC Tracker each night. Battery use is worked out from published figures, so keep a margin.</p>
 </aside>
-<main><div id="map" aria-label="Map of the trip"></div><div id="pop" hidden></div><div id="bar" hidden></div></main>`;
+<main><div id="map" aria-label="Map of the trip"></div><div id="pop" hidden></div><section id="profile" aria-label="Hills and energy of each road" hidden></section><div id="bar" hidden></div></main>`;

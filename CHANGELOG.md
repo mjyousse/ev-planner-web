@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.0 (2026-12-27)
+
+**Every road from the side**
+- Under the map, each road is drawn end to end: the ground with its climbs and drops in color, and below it a bar for the energy every stretch takes. Bars that hang down in green are where the car gets energy back.
+- All the roads share one scale, so you can compare them at a glance. Each one says its miles, time, cost, total energy and miles per kWh. Click one to take it.
+- Point at a spot to read its mile, height, slope and energy use, and to see where it is on the map. The gold marks are your charging stops.
+- Hide it with one click, and it stays hidden until you bring it back. On a phone, these take the place of the list of roads.
+
 ## 0.13.0 (2026-12-27)
 
 **Hills along the whole road**

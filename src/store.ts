@@ -77,6 +77,10 @@ export const renameRecent = (from: string, to: string) => write('evp.v5.recents'
 export const loadTrip = () => { const t = read<Trip>('evp.v5.trip'); return t && Array.isArray(t.points) && t.points.length > 1 ? { ...newTrip(), ...t, mode: MODES.includes(t.mode) ? t.mode : 'cheapest' } : undefined; };
 export const saveTrip = (t: Trip) => write('evp.v5.trip', t);
 
+/** Whether the side view of the roads is open. */
+export const loadSide = () => read<boolean>('evp.v5.side') ?? true;
+export const saveSide = (open: boolean) => write('evp.v5.side', open);
+
 export const newTrip = (mode: Mode = 'cheapest'): Trip => ({ points: [null, null], startSoC: 90, arriveSoC: 15, leaveAt: null, mode, pinned: [], avoided: [], road: -1 });
 
 let n = 0;
