@@ -2,9 +2,9 @@ import { slowerNote, snapSpeed } from '../src/engine/speed';
 import { describe, expect, it } from 'vitest';
 import { RouteLocator, routeFromCoordinates } from '../src/engine/geo';
 import { plan, UnreachableError } from '../src/engine/planner';
-import { comparePrice, feedPrice, feedStationId, priceAt, teslaSiteOpen } from '../src/engine/pricing';
-import { buildStations, chargerChain, energyModel, hopKey, planCautions, planTrip, soundsLikeDealer } from '../src/engine/trip';
-import { EV9_GTLINE, siteKW } from '../src/engine/vehicles';
+import { comparePrice, feedPrice, feedStationId, priceAt, teslaSiteOpen, type FeedStation } from '../src/engine/pricing';
+import { buildStations, carCanUse, chargerChain, energyModel, hopKey, paysTeslaRate, planCautions, planTrip, soundsLikeDealer } from '../src/engine/trip';
+import { BUILT_INS, EV9_GTLINE, siteKW } from '../src/engine/vehicles';
 import { charger, options, station, straightRoute } from './helpers';
 
 const go = (km: number, list: ReturnType<typeof station>[], o = {}, extra = {}) => planTrip({ route: straightRoute(km), waypoints: [], pinned: [], avoided: [], options: options(o), ...extra }, list);
@@ -18,6 +18,38 @@ describe('stations', () => {
     const s = (kw: number, open: boolean | null) => teslaSiteOpen({ network: 'Tesla', openToOthers: open, kw, kwIsGuess: false }, false);
     expect([s(150, null), s(250, null), s(250, false), s(150, true)]).toEqual(['no', 'unconfirmed', 'no', 'yes']);
     expect(teslaSiteOpen({ network: 'Tesla', openToOthers: false, kw: 150, kwIsGuess: false }, true)).toBe('yes');
+  });
+  // Records as the feed had them on Dec 27, 2026, checked against Tesla's own site pages by hand.
+  const tesla = (nrel_id: number, o: Partial<FeedStation>): FeedStation => ({ nrel_id, network: 'Tesla', name: `Site ${nrel_id}`, lat: 30 + nrel_id / 1e6, lon: -97, dc_ports: 12, connectors: ['NACS'], max_kw: 250, open_to_non_tesla: null, price_source: 'dcfctracker', ...o });
+  const roundRock = tesla(200615, { price_per_kwh: 0.41, price_note: 'Source: Tesla · Member · Dec 26, 2026 Non-member (public) rate. Tesla rate' });
+  const dothan = tesla(237669, { price_per_kwh: 0.62, member_price: 0.39, hours: '24 hours daily. NACS partner enabled.' });
+  const ev9 = BUILT_INS.find((v) => v.id.startsWith('kia-ev9'))!, modelY = BUILT_INS.find((v) => v.id.startsWith('tesla-modely'))!;
+  it('reads from Tesla’s two prices who may charge, before the older listing', () => {
+    const open = (o: Partial<FeedStation>) => buildStations([tesla(1, o)], false)[0].openToOthers;
+    expect([buildStations([roundRock], false)[0].openToOthers, buildStations([dothan], false)[0].openToOthers]).toEqual([false, true]);
+    expect(open({ price_per_kwh: 0.6, member_price: 0.4, open_to_non_tesla: false })).toBe(true);
+    expect(open({ price_per_kwh: 0.4, price_note: 'Tesla rate', open_to_non_tesla: true })).toBe(false);
+    expect(open({ open_to_non_tesla: false, hours: 'NACS partner enabled.' })).toBe(false);
+    expect(open({ price_source: 'none', hours: '24 hours daily. NACS partner enabled.' })).toBe(true);
+    expect(open({ connectors: ['NACS', 'CCS'] })).toBe(true);
+    expect(open({ price_per_kwh: 0.51 })).toBeNull();
+    // Another network's note never counts.
+    expect(buildStations([{ ...roundRock, network: 'Tesla Destination' }], false)[0].openToOthers).toBeNull();
+  });
+  it('leaves Tesla-only sites to Teslas and charges each car its own price', () => {
+    for (const [car, member, sites] of [[ev9, false, [0.62]], [ev9, true, [0.39]], [modelY, false, [0.41, 0.39]]] as const) {
+      const list = buildStations([roundRock, dothan], paysTeslaRate({ vehicle: car, teslaMember: member }));
+      expect(list.filter((x) => carCanUse(x, car)).map((x) => x.price.perKWh)).toEqual(sites);
+    }
+  });
+  it('won’t stop a Kia at a Tesla-only site even when it was picked', () => {
+    const only = station(100, { name: 'Round Rock', network: 'Tesla', openToOthers: false, kw: 250 }), other = station(120);
+    const go = (vehicle: typeof ev9) => planTrip({ route: straightRoute(450), waypoints: [], pinned: [{ id: only.id }], avoided: [], options: options({ vehicle }) }, [only, other, station(250)]);
+    const kia = go(ev9), y = go(modelY);
+    expect(kia.missed).toEqual([{ id: only.id, name: 'Round Rock', teslaOnly: true }]);
+    expect(kia.nearby.some((c) => c.id === only.id)).toBe(false);
+    expect(y.missed).toEqual([]);
+    expect(y.fastest.stops.some((c) => c.charger.id === only.id)).toBe(true);
   });
   it('does not call a site priced by the minute free', () => {
     const p = feedPrice({ nrel_id: 1, per_minute: 0.4, price_source: 'dcfctracker' }, 'ChargePoint')!;

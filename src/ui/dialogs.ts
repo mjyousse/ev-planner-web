@@ -4,7 +4,7 @@ import { PLUGS, type Plug } from '../engine/plugs';
 import { rateText, type Charger } from '../engine/pricing';
 import { fastEnough, powerText, speedName, SPEEDS, speedText } from '../engine/speed';
 import { EnergyModel } from '../engine/energy';
-import { BUILT_INS, capacityText, type VehicleProfile } from '../engine/vehicles';
+import { BUILT_INS, capacityText, isTeslaCar, type VehicleProfile } from '../engine/vehicles';
 import { distance, esc } from '../format';
 import { appleLink, googleLinks, type NavStop } from '../links';
 import type { Settings } from '../store';
@@ -51,7 +51,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
       ${range('cheapestMaxExtra', s.cheapestMaxExtra, 0, 240, 15, 'Extra time you’d give to save money', '# min', '0 means any amount. The Cheapest plan stays inside this.')}
       ${check('preferBigger', s.preferBigger, 'Prefer sites with four stalls or more', 'Fewer waits, and one broken stall doesn’t strand you')}
       ${check('skipDealers', s.skipDealers, 'Skip car dealers', 'They often close at night or turn visitors away')}
-      ${check('teslaMember', s.teslaMember, 'I pay for Tesla’s charging membership')}
+      <div data-member>${check('teslaMember', s.teslaMember, 'I pay for Tesla’s charging membership')}</div>
       ${check('tollTag', s.tollTag, 'I have a toll tag', 'Like E-ZPass, TxTag or SunPass. Tolls billed by mail cost more')}</fieldset>
     <fieldset><legend>Which chargers</legend>
       <div class="chips">${KNOWN_NETWORKS.map((n) => `<label><input type="checkbox" name="net" value="${esc(n)}"${s.networks.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
@@ -66,6 +66,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
   const adapters = (have: Plug[]) => {
     const port = get('port').value;
     box.querySelector('[data-adapters]')!.innerHTML = PLUGS.filter((x) => x !== port && x !== 'CHAdeMO').map((x) => check(`ad-${x}`, have.includes(x), `I carry a ${x === 'CCS1' ? 'CCS' : x} adapter`)).join('');
+    box.querySelector<HTMLElement>('[data-member]')!.hidden = isTeslaCar(car());
     box.querySelector('[data-car]')!.textContent = `${capacityText(car())}, up to ${car().maxChargeKW} kW, about ${usage(car())}. Range and charging come from published figures, not your car.`;
   };
   adapters(p.adapters);

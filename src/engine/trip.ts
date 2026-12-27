@@ -1,7 +1,7 @@
 import { EnergyModel } from './energy';
 import { RouteLocator, distanceKm, totalKm, type DrivingRoute, type LatLon } from './geo';
 import { plan, UnreachableError, type PinnedCharger, type PlannerInput, type PlanWaypoint, type TripPlan } from './planner';
-import { comparePrice, estimatePrice, feedPrice, feedStationId, isTeslaSite, networkPowerKW, teslaSiteOpen, type Charger, type FeedStation, type Station } from './pricing';
+import { comparePrice, estimatePrice, feedPrice, feedStationId, isTeslaSite, networkPowerKW, openToOthers, teslaSiteOpen, type Charger, type FeedStation, type Station } from './pricing';
 import { parsePlugs, plugFits } from './plugs';
 import { fastEnough, SPEEDS } from './speed';
 import { isTeslaCar, type VehicleProfile } from './vehicles';
@@ -39,6 +39,9 @@ export interface CheaperPick { netSavings: number; extraKm: number; extraMinutes
 
 export type Caution = { kind: 'filters' | 'limits' | 'pick' | 'corridor' | 'dealer' | 'full' | 'tesla'; text: string };
 
+/** A charger the driver picked that the trip can't use. */
+export interface Missed { id: number; name: string; teslaOnly?: boolean }
+
 export interface TripResult {
   fastest: TripPlan;
   /** Set when a price-first plan with other stops saves money after paying for its extra miles. */
@@ -50,7 +53,7 @@ export interface TripResult {
   /** Set when the speed asked for left no way through: the choice this plan settled for, 0 for any speed. */
   usedKW?: number;
   /** Chargers the driver picked that this road can't stop at. */
-  missed: { id: number; name: string }[];
+  missed: Missed[];
 }
 
 const clean = (s?: string | null) => s?.trim() || undefined;
@@ -66,11 +69,11 @@ export function buildStations(feed: FeedStation[], teslaMember: boolean): Statio
     const id = feedStationId(f);
     if (id == null || !Number.isFinite(f.lat) || !Number.isFinite(f.lon)) continue;
     const network = f.network ?? 'Independent';
-    const known = f.max_kw != null && f.max_kw > 0;
+    const known = f.max_kw != null && f.max_kw > 0, plugs = parsePlugs(f.connectors ?? []);
     out.push({
       id, network, name: clean(f.name) ?? network, address: clean(f.address) ?? '', city: clean(f.city) ?? '', state: clean(f.state) ?? '',
       lat: f.lat!, lon: f.lon!, stalls: Math.max(1, f.dc_ports ?? 1), kw: known ? f.max_kw! : networkPowerKW(network), kwIsGuess: !known,
-      plugs: parsePlugs(f.connectors ?? []), openToOthers: f.open_to_non_tesla ?? null, dealer: f.facility_type === 'CAR_DEALER' || soundsLikeDealer(f.name ?? '', network, f.dc_ports ?? 1),
+      plugs, openToOthers: isTeslaSite(network) ? openToOthers(f, plugs) : f.open_to_non_tesla ?? null, dealer: f.facility_type === 'CAR_DEALER' || soundsLikeDealer(f.name ?? '', network, f.dc_ports ?? 1),
       hours: clean(f.hours), price: feedPrice(f, network, teslaMember) ?? estimatePrice(network, teslaMember),
     });
   }
@@ -85,6 +88,9 @@ export const withinLimits = (c: Station, o: Pick<TripOptions, 'networks' | 'maxP
 
 /** Could this car charge there, whatever the trip's filters say? */
 export const carCanUse = (s: Station, v: VehicleProfile) => plugFits(s.plugs, v.port, v.adapters) && teslaSiteOpen(s, isTeslaCar(v)) !== 'no';
+
+/** Tesla's own cars pay the member price without a membership. */
+export const paysTeslaRate = (o: { vehicle: Pick<VehicleProfile, 'id'>; teslaMember: boolean }) => o.teslaMember || isTeslaCar(o.vehicle);
 
 export const energyModel = (o: TripOptions) => new EnergyModel(o.vehicle, {
   correction: o.correction, drivetrainEfficiency: 0.9, regenEfficiency: 0.65, useWeather: o.useWeather, speedFactor: o.speedFactor, referenceSpeedKmh: 100, maxSpeedKmh: o.maxSpeedKmh,
@@ -166,7 +172,7 @@ function planOnce(req: TripRequest, stations: Station[]): TripResult {
   for (const s of stations) {
     const way = wayOf(s.name);
     const by = locator.passes(s.lat, s.lon).filter((p) => !way || pins.has(s.id) || heads(route, p.routeKm, way) >= 0);
-    if (!by.length || !(pins.has(s.id) || (carCanUse(s, v) && !avoided.has(s.id)))) continue;
+    if (!by.length || teslaSiteOpen(s, isTeslaCar(v)) === 'no' || !(pins.has(s.id) || (carCanUse(s, v) && !avoided.has(s.id)))) continue;
     const main = by.reduce((b, p) => (p.offRouteKm < b.offRouteKm - 0.2 ? p : b));
     for (const p of by) all.push({ ...s, routeKm: p.routeKm, detourKm: p.offRouteKm, again: p !== main || undefined });
   }
@@ -216,7 +222,7 @@ function planOnce(req: TripRequest, stations: Station[]): TripResult {
   const cautions: Caution[] = [];
   if (loose) cautions.push({ kind: 'filters', text: 'Your charger filters left no way through, so this trip ignores some of them.' });
   if (price) cautions.push({ kind: 'limits', text: usedKW === 0 ? 'No trip fits both your price and speed limits, so this one uses neither.' : 'No trip works under your price limit, so this one goes over it.' });
-  const onRoad = new Set(all.map((c) => c.id)), missed = req.pinned.filter((p) => !onRoad.has(p.id)).flatMap((p) => { const s = stations.find((x) => x.id === p.id); return s ? [{ id: s.id, name: s.name }] : []; });
+  const onRoad = new Set(all.map((c) => c.id)), missed = req.pinned.filter((p) => !onRoad.has(p.id)).flatMap((p) => { const s = stations.find((x) => x.id === p.id); return s ? [{ id: s.id, name: s.name, teslaOnly: teslaSiteOpen(s, isTeslaCar(v)) === 'no' || undefined }] : []; });
   const result: TripResult = { fastest, cautions, nearby: all, usedKW, missed };
   const chargers = used.chargers === base.chargers ? filtered : used.chargers;
   // Money first: about free time at first, then more value on time until the extra minutes fit the limit.

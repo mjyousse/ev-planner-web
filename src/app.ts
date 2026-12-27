@@ -3,7 +3,7 @@ import type { TripPlan } from './engine/planner';
 import type { Plug } from './engine/plugs';
 import { rateText, teslaSiteOpen, type Station } from './engine/pricing';
 import { fastEnough, powerText, slowerNote, speedText } from './engine/speed';
-import { carCanUse, KM_PER_MILE, planCautions, withinLimits } from './engine/trip';
+import { carCanUse, KM_PER_MILE, paysTeslaRate, planCautions, withinLimits } from './engine/trip';
 import { isTeslaCar, siteKW } from './engine/vehicles';
 import { about, clock, distance, dollars, duration, esc, monthDay, pct, weekday } from './format';
 import { navStops } from './links';
@@ -204,7 +204,7 @@ export class App {
   }
 
   private async dots() {
-    this.stations = await this.session.allStations(this.settings.teslaMember);
+    this.stations = await this.session.allStations(paysTeslaRate({ ...this.settings, vehicle: vehicleOf(this.settings) }));
     const s = this.settings, v = vehicleOf(s);
     this.map.setStations(this.stations, new Set(this.stations.filter((x) => carCanUse(x, v) && !this.trip.avoided.includes(x.id) && this.wanted(x) && fastEnough(x, s.minKW)).map((x) => x.id)));
   }
@@ -302,7 +302,7 @@ export class App {
     if (n && !this.problem) {
       const asked = n.p.options.minKW, road = n.p.roads[n.p.road];
       if (asked && road.usedKW != null && !road.cautions.some((c) => c.kind === 'limits')) warn(slowerNote(asked, road.usedKW, n.p.roads.some((r) => r.usedKW == null), n.p.speedDetourKm ? distance(n.p.speedDetourKm, this.settings.miles) : ''));
-      for (const m of road.missed) warn(`Couldn’t fit a charge at ${m.name}, so it’s left out.`, ` <button type="button" class="link" data-act="auto" data-id="${m.id}">Forget it</button>`);
+      for (const m of road.missed) warn(m.teslaOnly ? `${m.name} only charges Teslas, so it’s left out.` : `Couldn’t fit a charge at ${m.name}, so it’s left out.`, ` <button type="button" class="link" data-act="auto" data-id="${m.id}">Forget it</button>`);
       for (const t of n.p.notes) warn(t);
       for (const c of [...n.p.roads[n.p.road].cautions, ...planCautions(n.plan, n.p.options)]) warn(c.text);
       const fed = n.p.feedDate ? new Date(n.p.feedDate).getTime() : 0;

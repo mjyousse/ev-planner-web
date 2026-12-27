@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0 (2026-12-27)
+
+**Superchargers that take your car**
+- Superchargers that only charge Teslas are gone for every other car: from planned stops, from "Chargers on the way" and from the map. There are about 900 of them, including fast ones like Round Rock and FM 969 in Austin.
+- The site knows from Tesla's two prices in the nightly list. A Supercharger with a price for other brands takes them, and one with only a Tesla price doesn't.
+- A stop at a Supercharger that takes your car says so, and that you start the charge in the Tesla app.
+- If a trip already had a Tesla-only charger you picked, it's left out and the site says why.
+
+**The right price for each car**
+- Other brands see Tesla's price for other brands, or the member price if you pay for the membership.
+- A Tesla always sees the Tesla price. The membership switch is hidden for a Tesla, because it doesn't need one.
+
 ## 0.11.1 (2026-12-26)
 
 **Easier to compare roads on the map**

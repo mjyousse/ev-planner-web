@@ -51,6 +51,17 @@ export const isTeslaSite = (network: string) => { const n = network.toLowerCase(
 /** Tesla's older sites top out at 150 kW and only work with Teslas. */
 export const OLD_TESLA_KW = 150;
 
+/**
+ * Whether a Tesla site takes other brands: true, false, or null when nothing in the feed says. Prices come first because
+ * they're newer than the listing. Tesla only sets a price for other brands where it lets them charge.
+ */
+export function openToOthers(f: Pick<FeedStation, 'member_price' | 'price_per_kwh' | 'price_note' | 'open_to_non_tesla' | 'hours'>, plugs: Plug[]): boolean | null {
+  if (f.member_price != null && f.price_per_kwh != null) return true;
+  if (/tesla rate/i.test(f.price_note ?? '')) return false;
+  if (f.open_to_non_tesla != null) return f.open_to_non_tesla;
+  return /nacs partner/i.test(f.hours ?? '') || plugs.includes('CCS1') || null;
+}
+
 /** Can this car charge at this Tesla site at all? A membership changes the price and never this. */
 export function teslaSiteOpen(s: Pick<Station, 'network' | 'openToOthers' | 'kw' | 'kwIsGuess'>, teslaCar: boolean): 'yes' | 'unconfirmed' | 'no' {
   if (!isTeslaSite(s.network) || teslaCar || s.openToOthers === true) return 'yes';
@@ -154,6 +165,7 @@ export interface FeedStation {
 
 const SOURCE_NAMES: Record<string, string> = { dcfctracker: 'DCFC Tracker', published: 'the network’s published rate', network_site: 'the network’s website', nrel: 'NREL' };
 
+/** `teslaMember` is what Tesla charges its own cars and paying members. At a Tesla-only site the listed price is already that. */
 export function feedPrice(f: FeedStation, network: string, teslaMember = false): PriceInfo | undefined {
   if (f.price_source === 'none' || !(f.free || f.price_per_kwh != null || f.per_minute != null)) return undefined;
   const tesla = isTeslaSite(network);
@@ -162,7 +174,7 @@ export function feedPrice(f: FeedStation, network: string, teslaMember = false):
     perKWh: member ? f.member_price! : f.free ? 0 : f.price_per_kwh ?? 0,
     source: 'feed', note: member ? 'member' : tesla ? 'non-member' : undefined,
     memberPrice: f.member_price ?? undefined, perMinute: f.per_minute ?? undefined, sessionFee: f.session_fee ?? undefined, idleFee: f.idle_fee ?? undefined,
-    timeOfDay: f.time_of_day?.length ? f.time_of_day : undefined,
+    timeOfDay: f.time_of_day?.length && !member ? f.time_of_day : undefined,
     sourceName: SOURCE_NAMES[f.price_source ?? ''] ?? 'EV Price Feed', sourceUrl: f.source_url ?? undefined, updated: f.price_changed_at ?? f.verified_on ?? undefined,
   };
 }

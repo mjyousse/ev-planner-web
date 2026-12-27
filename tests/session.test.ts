@@ -89,26 +89,41 @@ describe('whole trips on the real highway map', () => {
 
   it('looks for another road that keeps to the speed when the usual ones can’t', async () => {
     const x = new Session(env.services, env.feed), seen: string[] = [];
-    const p = await x.plan(await trip(['Chicago', 'Minneapolis']), { ...s, minKW: 250 }, { status: (m) => seen.push(m) });
-    expect(seen).toContain('Looking for a road with 250 kW chargers');
-    expect(p.roads.some((r) => r.usedKW != null)).toBe(true);
-    const road = p.roads[p.road];
-    expect(road.usedKW).toBeUndefined();
-    expect(road.fastest.stops.every((c) => c.charger.kw >= 250)).toBe(true);
+    const p = await x.plan(await trip(['Omaha', 'Denver']), { ...DEFAULTS, minKW: 350 }, { status: (m) => seen.push(m) });
+    expect(seen).toContain('Looking for a road with 350 kW chargers');
+    expect(p.roads[0].usedKW).toBe(250);
+    const road = p.roads.find((r) => r.usedKW == null)!;
+    expect(road.fastest.stops.length).toBeGreaterThan(0);
+    expect(road.fastest.stops.every((c) => c.charger.kw >= 350)).toBe(true);
   });
 
   it('settles for the closest speed when no road keeps to it', async () => {
-    const p = await new Session(env.services, env.feed).plan(await trip(['Salt Lake City', 'Denver']), { ...s, minKW: 250 });
-    expect(p.roads.map((r) => r.usedKW)).toEqual(p.roads.map(() => 150));
-    expect(p.roads[p.road].fastest.stops.every((c) => c.charger.kw >= 150)).toBe(true);
+    const p = await new Session(env.services, env.feed).plan(await trip(['Billings', 'Denver']), { ...DEFAULTS, minKW: 350 });
+    expect(p.roads.map((r) => r.usedKW)).toEqual(p.roads.map(() => 250));
+    expect(p.roads[p.road].fastest.stops.every((c) => c.charger.kw >= 250)).toBe(true);
   });
 
   it('doesn’t go a thousand miles out of the way for faster chargers', async () => {
-    const x = new Session(env.services, env.feed), t = await trip(['Denver', 'Seattle']);
+    const slow = (await env.feed.load('all')).stations.filter((c) => !(['ID', 'MT', 'WY'].includes(c.state!) && (c.max_kw ?? 250) >= 150) && c.state !== 'NV');
+    const x = new Session(env.services, { states: () => ['all'], load: async () => ({ stations: slow }) }), t = await trip(['Denver', 'Seattle']);
     const any = await x.plan(t, s), fast = await x.plan(t, { ...s, minKW: 150 });
     expect(fast.roads[fast.road].km).toBeLessThan(any.roads[any.road].km * 1.25);
     expect(fast.roads[fast.road].usedKW).toBeLessThan(150);
     expect(fast.speedDetourKm).toBeGreaterThan(800);
+  });
+
+  it('keeps a Kia off Tesla-only sites on a real trip, and gives a Tesla all of them at its own price', async () => {
+    const t = await trip(['San Antonio', 'Dallas']), tesla = 'tesla-modely-premium-awd-2026';
+    const near = async (vehicleId: string) => { const p = await new Session(env.services, env.feed).plan(t, { ...s, vehicleId }); return { p, sites: p.roads.find((r) => r.name === 'I 35')!.nearby }; };
+    const kia = await near(s.vehicleId), y = await near(tesla);
+    const has = (l: typeof kia.sites, name: RegExp) => l.find((c) => name.test(c.name));
+    expect([has(kia.sites, /^Round Rock, TX/), has(kia.sites, /FM 969/)]).toEqual([undefined, undefined]);
+    expect([has(y.sites, /^Round Rock, TX/)!.price.perKWh, has(y.sites, /FM 969/)!.price.perKWh]).toEqual([0.41, 0.4]);
+    // The other Round Rock site takes both: other brands pay more there.
+    expect([has(kia.sites, /^University Commons/)!.price.perKWh, has(y.sites, /^University Commons/)!.price.perKWh]).toEqual([0.57, 0.4]);
+    expect(kia.sites.filter((c) => c.network === 'Tesla').every((c) => c.openToOthers)).toBe(true);
+    expect(y.sites.filter((c) => c.network === 'Tesla').length).toBeGreaterThan(kia.sites.filter((c) => c.network === 'Tesla').length);
+    for (const r of kia.p.roads) for (const c of r.fastest.stops) expect(c.charger.openToOthers).not.toBe(false);
   });
 
   it('puts a road that keeps to the speed first, unless it takes far longer', () => {

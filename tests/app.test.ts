@@ -186,6 +186,26 @@ describe('the page', () => {
     expect(document.querySelector('.send svg.qr path')!.getAttribute('d')!.length).toBeGreaterThan(500);
   });
 
+  it('says a Supercharger takes your Kia, and swaps to a Tesla’s own prices when the car changes', async () => {
+    await open(['San Antonio', 'Miami']);
+    const at = (a: App) => { const r = a.planned!.roads[a.planned!.road]; return (r.cheapest ?? r.fastest).stops; };
+    const x = at(app).find((c) => c.charger.network === 'Tesla' && c.price.memberPrice)!;
+    expect(x.price.perKWh).toBeGreaterThan(x.price.memberPrice!);
+    click(`[data-charge="${x.charger.id}"] .head`);
+    expect(document.querySelector(`[data-charge="${x.charger.id}"]`)!.textContent).toContain('Takes other brands, your Kia EV9 included. Start the charge in the Tesla app.');
+    click('#car');
+    const box = [...document.querySelectorAll('dialog')].at(-1)!, form = box.querySelector('form')!, model = form.elements.namedItem('vehicleId') as HTMLSelectElement;
+    expect(form.querySelector<HTMLElement>('[data-member]')!.hidden).toBe(false);
+    model.value = 'tesla-modely-premium-awd-2026'; model.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(form.querySelector<HTMLElement>('[data-member]')!.hidden).toBe(true);
+    box.close();
+    await new Promise((r) => setTimeout(r, 30)); await settled(app);
+    const teslas = at(app).filter((c) => c.charger.network === 'Tesla');
+    expect(teslas.length).toBeGreaterThan(0);
+    for (const c of teslas) expect(c.price.perKWh).toBe(c.price.memberPrice ?? c.price.perKWh);
+    expect(document.querySelector('#list')!.textContent).not.toContain('Takes other brands');
+  });
+
   it('turns a road point into a real stop when it lands on an end', async () => {
     const p = point(await city('Miami'), { via: true });
     expect(tidy([p, null])[0]!.via).toBeUndefined();

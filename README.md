@@ -37,7 +37,7 @@ When you're done, scan a code to open the trip in Apple Maps, Google Maps or thi
 4. **Stops.** A shortest path search over every charger and battery level finds the quickest plan, then the cheapest one that stays inside the extra time you allow.
 5. **When it can't work,** it says how far the car gets, whether an adapter would open a way, or which limit it had to stretch.
 
-It keeps away from car dealers, Tesla sites that only take Teslas, and single stalls when there's a better choice.
+It never stops at a Supercharger that only charges Teslas unless you drive one, and it keeps away from car dealers and single stalls when there's a better choice.
 
 ```
 src/

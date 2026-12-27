@@ -1,6 +1,6 @@
 import type { LatLon } from './engine/geo';
 import { UnreachableError } from './engine/planner';
-import { buildStations, chargerChain, planTrip, type TripOptions, type TripRequest, type TripResult } from './engine/trip';
+import { buildStations, chargerChain, paysTeslaRate, planTrip, type TripOptions, type TripRequest, type TripResult } from './engine/trip';
 import type { FeedStation, Station } from './engine/pricing';
 
 export type Ask =
@@ -28,9 +28,9 @@ export class Compute {
         return true;
       case 'all': return this.stations(a.teslaMember);
       case 'plan':
-        try { return { ok: true, result: planTrip(a.req, this.stations(a.req.options.teslaMember)) } satisfies PlanAnswer; }
+        try { return { ok: true, result: planTrip(a.req, this.stations(paysTeslaRate(a.req.options))) } satisfies PlanAnswer; }
         catch (e) { if (e instanceof UnreachableError) return { ok: false, reachKm: e.maxReachKm } satisfies PlanAnswer; throw e; }
-      case 'chain': return chargerChain(a.from, a.to, this.stations(a.options.teslaMember), a.options, a.avoided, a.known, a.margin);
+      case 'chain': return chargerChain(a.from, a.to, this.stations(paysTeslaRate(a.options)), a.options, a.avoided, a.known, a.margin);
     }
   }
 }

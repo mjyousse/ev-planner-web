@@ -88,7 +88,7 @@ function leg(b: Block, s: ListState, plan: TripPlan): string {
 
 function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {
   const c = x.charger, n = b.stop! + 1, open = s.open.has(c.id), v = s.planned!.options.vehicle;
-  const unsure = teslaSiteOpen(c, isTeslaCar(v)) === 'unconfirmed';
+  const access = teslaSiteOpen(c, isTeslaCar(v)), unsure = access === 'unconfirmed';
   const pinned = s.trip.pinned.find((p) => p.id === c.id);
   const near = s.nearby.get(c.id);
   const row = (k: string, val: string | undefined) => (val ? `<div><dt>${k}</dt><dd>${val}</dd></div>` : '');
@@ -107,7 +107,7 @@ function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {
       <div class="step"><span>Charge up to</span><button type="button" data-act="less" data-stop="${b.stop}" aria-label="Charge 5% less">−</button><b>${pct(x.departSoC)}</b><button type="button" data-act="more" data-stop="${b.stop}" aria-label="Charge 5% more">+</button>${pinned ? `<button type="button" class="link" data-act="auto" data-id="${c.id}">Let it choose</button>` : ''}</div>
       <dl>${row('Address', esc([c.address, c.city, c.state].filter(Boolean).join(', ')))}${row('Plug', plug && esc(plug))}${row('Price', `${rateText(x.price)}. ${priceNote}`)}${row('By time', tod)}${row('Fees', feesText(x.price))}
         ${row('Members', x.price.memberPrice != null && x.price.memberPrice !== x.price.perKWh ? `$${x.price.memberPrice.toFixed(2)}/kWh${isTeslaSite(c.network) ? ' with Tesla’s membership' : ''}` : undefined)}${row('Hours', c.hours && esc(c.hours))}
-        ${row('Check', unsure ? 'Tesla hasn’t confirmed this site takes other cars. Look in their app before you count on it.' : undefined)}${row('Nearby', Array.isArray(near) ? (near.length ? esc(near.join(', ')) : 'Nothing mapped within a short walk') : near === 'asking' ? 'Looking' : near === 'failed' ? 'Didn’t load. Try again in a minute.' : undefined)}</dl>
+        ${row('Tesla site', access === 'yes' && isTeslaSite(c.network) && !isTeslaCar(v) ? `Takes other brands, your ${esc(v.name)} included. Start the charge in the Tesla app.` : undefined)}${row('Check', unsure ? 'Tesla hasn’t confirmed this site takes other cars. Look in their app before you count on it.' : undefined)}${row('Nearby', Array.isArray(near) ? (near.length ? esc(near.join(', ')) : 'Nothing mapped within a short walk') : near === 'asking' ? 'Looking' : near === 'failed' ? 'Didn’t load. Try again in a minute.' : undefined)}</dl>
       <div class="acts"><button type="button" data-act="skip" data-id="${c.id}">${pinned ? 'Don’t stop here' : 'Skip this one'}</button>${pinned ? '' : `<button type="button" data-act="keep" data-id="${c.id}">Always stop here</button>`}<button type="button" data-act="see" data-id="${c.id}">See on map</button>${near ? '' : `<button type="button" data-act="food" data-id="${c.id}">Food nearby</button>`}</div></div>` : ''}</li>`;
 }
 

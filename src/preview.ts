@@ -24,7 +24,7 @@ Promise.all([get('roads'), get('stations'), get('cities'), get('land'), get('tow
   start({
     services, feed: offlineFeed(stations.stations ?? stations, stations.generatedAt ?? new Date().toISOString()), mapStyle: (dark) => offlineStyle(dark, land, lines), shareable: false, example: ['Los Angeles', 'Santa Fe'],
     cities: cities.map((c: any) => ({ name: c[0], lat: c[2], lon: c[3], rank: c[5] })),
-    preview: 'Private preview. It knows highways and cities, not streets, hills or weather, and its saved charger list is thin in Texas.',
+    preview: 'Private preview. It knows highways and cities, not streets, hills or weather, and its charger list is from December 27.',
     makeWorker: () => new Planner(),
   });
 }).catch(() => { box.textContent = 'The preview’s files didn’t load. Reload the page.'; });

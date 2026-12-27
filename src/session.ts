@@ -3,7 +3,7 @@ import { distanceKm, RouteLocator, type DrivingRoute, type LatLon, type RoutePoi
 import type { PlanWaypoint, TripPlan } from './engine/planner';
 import type { Charger, Station } from './engine/pricing';
 import { applyElevation, applyWeather, cellCenter, cellKey, clockSteps, joinLegs, legPoints, spread, type LegPoints } from './engine/road';
-import { hopKey, KM_PER_MILE, type Caution, type CheaperPick, type TripOptions } from './engine/trip';
+import { hopKey, KM_PER_MILE, type Caution, type CheaperPick, type Missed, type TripOptions } from './engine/trip';
 import { estimateTolls, type TollEstimate } from './engine/tolls';
 import { SPEEDS } from './engine/speed';
 import type { FeedSource } from './services/feed';
@@ -25,7 +25,7 @@ export interface Road {
   /** Set when this road needs slower chargers than asked for: the speed it settled for. */
   usedKW?: number;
   /** Chargers the driver picked that this road can't stop at. */
-  missed: { id: number; name: string }[];
+  missed: Missed[];
   zones: [number, string][];
   shifts: [number, number][];
   /** Undefined until looked up, and when the lookup failed. */
