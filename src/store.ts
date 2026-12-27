@@ -8,13 +8,17 @@ import type { Avoid, Place } from './services/net';
 /** A place in the trip. The first is the start and the last is the destination. `via` ones only bend the road. */
 export interface TripPoint extends Place { key: string; dwell: number; chargeTo?: number; via?: boolean }
 
+/** What the trip is planned for: the least money, the least time or the least energy. */
+export type Mode = 'cheapest' | 'fastest' | 'efficient';
+export const MODES: Mode[] = ['cheapest', 'fastest', 'efficient'];
+
 export interface Trip {
   points: (TripPoint | null)[];
   startSoC: number;
   arriveSoC: number;
   /** Epoch ms, or null to leave now. */
   leaveAt: number | null;
-  mode: 'cheapest' | 'fastest';
+  mode: Mode;
   pinned: PinnedCharger[];
   avoided: number[];
   /** Which of the road choices is used, or -1 to let the planner pick. */
@@ -43,11 +47,13 @@ export interface Settings {
   miles: boolean;
   /** Pays tolls with a tag like E-ZPass or TxTag, which costs less than the bill by mail. */
   tollTag: boolean;
+  /** What each new trip is planned for. */
+  startWith: Mode;
 }
 
 export const DEFAULTS: Settings = {
   vehicleId: EV9_GTLINE.id, port: {}, minSoC: 10, maxSoC: 90, stopsBias: 0.75, cheapestMaxExtra: 60, operatingCostPerMile: 0.2, skipDealers: true, preferBigger: true,
-  networks: [], maxPrice: 0, minKW: 0, teslaMember: false, weather: true, speedPct: 100, maxMph: 80, usePct: 100, avoid: { tolls: false, highways: false, ferries: false }, miles: true, tollTag: true,
+  networks: [], maxPrice: 0, minKW: 0, teslaMember: false, weather: true, speedPct: 100, maxMph: 80, usePct: 100, avoid: { tolls: false, highways: false, ferries: false }, miles: true, tollTag: true, startWith: 'cheapest',
 };
 
 const read = <T>(k: string): T | undefined => { try { return JSON.parse(localStorage.getItem(k) ?? 'null') ?? undefined; } catch { return undefined; } };
@@ -57,6 +63,7 @@ export const loadSettings = (): Settings => {
   const s = { ...DEFAULTS, ...read<Partial<Settings>>('evp.v5.settings') };
   if (!BUILT_INS.some((v) => v.id === s.vehicleId)) s.vehicleId = DEFAULTS.vehicleId;
   s.minKW = snapSpeed(s.minKW);
+  if (!MODES.includes(s.startWith)) s.startWith = DEFAULTS.startWith;
   return s;
 };
 export const saveSettings = (s: Settings) => write('evp.v5.settings', s);
@@ -67,10 +74,10 @@ export function addRecent(p: Place) {
 }
 /** Puts a saved address's name right without moving it in the list. */
 export const renameRecent = (from: string, to: string) => write('evp.v5.recents', loadRecents().map((p) => (p.name === from ? { ...p, name: to } : p)));
-export const loadTrip = () => { const t = read<Trip>('evp.v5.trip'); return t && Array.isArray(t.points) && t.points.length > 1 ? { ...newTrip(), ...t } : undefined; };
+export const loadTrip = () => { const t = read<Trip>('evp.v5.trip'); return t && Array.isArray(t.points) && t.points.length > 1 ? { ...newTrip(), ...t, mode: MODES.includes(t.mode) ? t.mode : 'cheapest' } : undefined; };
 export const saveTrip = (t: Trip) => write('evp.v5.trip', t);
 
-export const newTrip = (): Trip => ({ points: [null, null], startSoC: 90, arriveSoC: 15, leaveAt: null, mode: 'cheapest', pinned: [], avoided: [], road: -1 });
+export const newTrip = (mode: Mode = 'cheapest'): Trip => ({ points: [null, null], startSoC: 90, arriveSoC: 15, leaveAt: null, mode, pinned: [], avoided: [], road: -1 });
 
 let n = 0;
 export const point = (p: Place, extra: Partial<TripPoint> = {}): TripPoint => ({ name: p.name, detail: p.detail, lat: p.lat, lon: p.lon, dwell: 0, ...extra, key: `p${Date.now().toString(36)}${n++}` });
@@ -121,7 +128,7 @@ export function shorterOrder(points: TripPoint[], dist: (a: LatLon, b: LatLon) =
 /** The trip as a short text for a link. Names are kept so it reads the same on another device. */
 export function encodeTrip(t: Trip, s: Settings): string {
   const pts = t.points.filter((p): p is TripPoint => !!p).map((p) => [p.name, p.detail, +p.lat.toFixed(5), +p.lon.toFixed(5), p.dwell, p.chargeTo ?? 0, p.via ? 1 : 0]);
-  const v = { p: pts, s: t.startSoC, a: t.arriveSoC, l: t.leaveAt ?? 0, m: t.mode === 'fastest' ? 1 : 0, c: t.pinned.map((x) => [x.id, x.departSoC ?? 0]), x: t.avoided, v: s.vehicleId, n: [+s.avoid.tolls, +s.avoid.highways, +s.avoid.ferries], k: s.minKW };
+  const v = { p: pts, s: t.startSoC, a: t.arriveSoC, l: t.leaveAt ?? 0, m: MODES.indexOf(t.mode), c: t.pinned.map((x) => [x.id, x.departSoC ?? 0]), x: t.avoided, v: s.vehicleId, n: [+s.avoid.tolls, +s.avoid.highways, +s.avoid.ferries], k: s.minKW };
   return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(v)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
@@ -139,7 +146,7 @@ export function decodeTrip(text: string): { trip: Trip; vehicleId?: string; avoi
       vehicleId: BUILT_INS.some((b) => b.id === v.v) ? v.v : undefined,
       avoid: Array.isArray(v.n) ? { tolls: !!v.n[0], highways: !!v.n[1], ferries: !!v.n[2] } : undefined,
       minKW: typeof v.k === 'number' ? snapSpeed(v.k) : undefined,
-      trip: { ...newTrip(), points, startSoC: num(v.s, 5, 100, 90), arriveSoC: num(v.a, 0, 90, 15), leaveAt: v.l > Date.now() ? v.l : null, mode: v.m === 1 ? 'fastest' : 'cheapest',
+      trip: { ...newTrip(), points, startSoC: num(v.s, 5, 100, 90), arriveSoC: num(v.a, 0, 90, 15), leaveAt: v.l > Date.now() ? v.l : null, mode: MODES[v.m] ?? 'cheapest',
         pinned: ids(v.c).filter((c) => Array.isArray(c) && Number.isInteger(c[0])).map((c) => ({ id: c[0], departSoC: c[1] ? num(c[1], 10, 100, 80) : undefined })), avoided: ids(v.x).filter(Number.isInteger) },
     };
   } catch { return undefined; }

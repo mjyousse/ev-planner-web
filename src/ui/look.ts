@@ -4,6 +4,12 @@
  */
 export const ROUTE = { light: '#2E7BFF', dark: '#4C92FF' };
 
+/** Hills on the map: a stripe down the middle of the road. */
+export const HILL = {
+  light: { climb: '#FF8A5C', 'steep-climb': '#A81C10', drop: '#5FE0B0', 'steep-drop': '#0A7F5C' },
+  dark: { climb: '#FFA98A', 'steep-climb': '#FF5A3D', drop: '#8DF0CB', 'steep-drop': '#22B889' },
+};
+
 const P: Record<string, string> = {
   bolt: '<path d="M13 2 5 14h6l-1 8 9-13h-6z" fill="currentColor" stroke-width="1"/>',
   flag: '<path d="M5 22V3m0 1h13l-3 4.500 3 4.500H5"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', plus: '<path d="M12 5v14M5 12h14"/>',

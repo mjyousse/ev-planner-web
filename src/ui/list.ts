@@ -3,11 +3,12 @@ import { plugToUse } from '../engine/plugs';
 import { powerText } from '../engine/speed';
 import { feesText, isTeslaSite, rateText, teslaSiteOpen } from '../engine/pricing';
 import { isTeslaCar } from '../engine/vehicles';
-import { clock, distance, duration, esc, feedDay, money, pct, temperature, weekday, wind } from '../format';
+import { clock, distance, duration, esc, feedDay, height, money, pct, temperature, weekday, wind } from '../format';
 import type { Planned } from '../session';
 import type { Settings, Trip } from '../store';
 import { zoneAt, type Block } from '../timeline';
 import type { TripPlan } from '../engine/planner';
+import { hillTotals, MIN_HILL_M, type HillTotals } from '../engine/slopes';
 import { icon } from './look';
 
 export interface ListState {
@@ -83,7 +84,13 @@ function leg(b: Block, s: ListState, plan: TripPlan): string {
   if (b.km1 - b.km0 < 0.3) return '';
   const miles = s.settings.miles, w = b.stop != null ? plan.stops[b.stop].legWeather : plan.finalLegWeather;
   const sky = [w?.temperatureC != null ? temperature(w.temperatureC, miles) : '', w ? wind(w.headwindMs, miles) ?? '' : ''].filter(Boolean).join(', ');
-  return `<li class="leg"><span>${distance(b.km1 - b.km0, miles)}</span><span>${duration(b.to - b.from)}</span>${sky ? `<span>${sky}</span>` : ''}</li>`;
+  const road = s.planned!.roads[s.planned!.road], hills = hillTotals(road.route, b.km0, b.km1);
+  return `<li class="leg"><span>${distance(b.km1 - b.km0, miles)}</span><span>${duration(b.to - b.from)}</span>${sky ? `<span>${sky}</span>` : ''}${hills ? `<em>${hillText(hills, miles)}</em>` : ''}</li>`;
+}
+/** "Up 990 ft, down 1,100 ft" */
+export function hillText(h: HillTotals, miles: boolean): string {
+  const t = [h.up >= MIN_HILL_M && `up ${height(h.up, miles)}`, h.down >= MIN_HILL_M && `down ${height(h.down, miles)}`].filter(Boolean).join(', ') || 'flat';
+  return t[0].toUpperCase() + t.slice(1);
 }
 
 function charge(x: PlannedStop, b: Block, s: ListState, time: string): string {

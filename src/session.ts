@@ -6,6 +6,9 @@ import { applyElevation, applyWeather, cellCenter, cellKey, clockSteps, joinLegs
 import { hopKey, KM_PER_MILE, type Caution, type CheaperPick, type Missed, type TripOptions } from './engine/trip';
 import { estimateTolls, type TollEstimate } from './engine/tolls';
 import { SPEEDS } from './engine/speed';
+import { pickEfficient, longest, scoreKWh } from './engine/efficient';
+import { energyModel } from './engine/trip';
+import { RouteEnergy } from './engine/energy';
 import type { FeedSource } from './services/feed';
 import { RouteError, type HourlyWeather, type Left, type Leg, type Services, type TollRoad } from './services/net';
 import { vehicleOf, type Settings, type Trip, type TripPoint } from './store';
@@ -38,6 +41,10 @@ export interface Road {
   left?: Left;
   /** Set when this is the usual road because the avoiding one couldn't be had. */
   plain?: Leg['plain'];
+  /** Energy this road takes, kWh, the way Efficient compares roads. */
+  score: number;
+  /** The road without highways, which only Efficient offers. */
+  calm?: boolean;
 }
 
 export interface Planned {
@@ -52,6 +59,8 @@ export interface Planned {
   /** Set when keeping to the charger speed asked for would only work by going this much farther. */
   speedDetourKm?: number;
   feedDate?: string;
+  /** A road without highways, looked up after the rest. It joins `roads` only while Efficient picks it. */
+  calm?: Road;
 }
 
 /** Extra time a road may take to keep to the charger speed asked for: a quarter, and never over two hours. */
@@ -65,7 +74,9 @@ export const planOf = (r: Road, mode: Trip['mode']): TripPlan => (mode === 'chea
  * Picks among the roads. Fastest goes by time, with extra stops counted against it. Cheapest goes by money, where each
  * mile costs its share of wear too, among roads that stay inside the extra time you allow.
  */
-export function bestRoad(roads: Road[], mode: Trip['mode'], s: Pick<Settings, 'stopsBias' | 'cheapestMaxExtra' | 'operatingCostPerMile'>): number {
+type Taste = Pick<Settings, 'stopsBias' | 'cheapestMaxExtra' | 'operatingCostPerMile'>;
+export function bestRoad(roads: Road[], mode: Trip['mode'], s: Taste): number {
+  if (mode === 'efficient') return efficientRoad(roads, s);
   // What could go wrong at a stop, as minutes: a dealer's gate, a single stall, a slow plug.
   const risk = (p: TripPlan) => p.stops.reduce((a, x) => a + (x.pinned ? 0 : (x.charger.dealer ? 40 : 0) + (x.charger.stalls < 2 ? 12 : 0) + (x.charger.kw < 60 ? 10 : 0)), 0);
   const time = (r: Road) => { const p = planOf(r, mode); return p.totalMinutes + p.stops.length * (1 - s.stopsBias) * 20 + risk(p); };
@@ -76,6 +87,27 @@ export function bestRoad(roads: Road[], mode: Trip['mode'], s: Pick<Settings, 's
   const speed = (r: Road) => r.usedKW ?? Infinity, picks = Math.min(...roads.map((r) => r.missed.length)), own = roads.filter((r) => r.missed.length === picks), near = own.filter((r) => worthIt(r.fastest.totalMinutes, Math.min(...own.map((x) => x.fastest.totalMinutes)))), most = Math.max(...near.map(speed));
   const fit = roads.map((r) => near.includes(r) && speed(r) === most);
   return roads.reduce((b, r, i) => (fit[i] && (b < 0 || score(r) < score(roads[b]) - 1e-6) ? i : b), -1);
+}
+
+/** The road that uses the least energy, among the ones that keep to the driver's own chargers and speed as well as the fastest does. */
+function efficientRoad(roads: Road[], s: Taste): number {
+  const usual = roads.filter((r) => !r.calm), base = usual.length ? usual[bestRoad(usual, 'fastest', s)] : roads[0];
+  const fair = roads.filter((r) => r.missed.length <= base.missed.length && (r.usedKW ?? Infinity) >= (base.usedKW ?? Infinity));
+  const i = pickEfficient(fair.map((r) => ({ minutes: r.fastest.totalMinutes, kWh: r.score, hills: r.route.hasElevation })), fair.indexOf(base));
+  return roads.indexOf(fair[i]);
+}
+
+/** The road each choice suggests for a planned trip, by itself. */
+export function suggest(p: Planned, mode: Trip['mode'], s: Taste): Road {
+  const usual = p.roads.filter((r) => !r.calm), all = mode === 'efficient' && p.calm ? [...usual, p.calm] : usual;
+  return all[bestRoad(all, mode, s)];
+}
+/** Puts a road on screen, or the suggested one. The road without highways is on the list only while Efficient suggests it. */
+export function showRoad(p: Planned, r: Road | undefined, mode: Trip['mode'], s: Taste) {
+  const best = suggest(p, mode, s);
+  r ??= best;
+  p.roads = [...p.roads.filter((x) => !x.calm), ...(best.calm ? [best] : [])];
+  p.road = Math.max(0, p.roads.indexOf(r));
 }
 
 export class NoWayError extends Error {
@@ -201,11 +233,12 @@ export class Session {
     if (!this.services.elevation) return true;
     const todo = [...new Set(roads.flat())].filter((c) => !c.climbed);
     const results = await Promise.all(todo.map(async (c) => {
-      const idx = spread(c.pts.points, Math.min(Math.max(Math.round(c.pts.km / 3), 2), 700));
+      const p = c.pts.points, idx = spread(p, Math.min(Math.max(Math.round(c.pts.km / 3), 2), 700));
       try {
-        const m = await this.services.elevation!(idx.map((i) => c.pts.points[i]));
+        const m = await this.services.elevation!(p);
         if (!m) return false;
-        applyElevation(c.pts.points, idx, m);
+        p.forEach((x, i) => { x.groundM = m[i]; });
+        applyElevation(p, idx, idx.map((i) => m[i]));
         c.climbed = true;
         return true;
       } catch { return false; }
@@ -285,9 +318,9 @@ export class Session {
       const a = await this.ask<PlanAnswer>({ type: 'plan', req: { route, waypoints, pinned: trip.pinned, avoided: trip.avoided, options: o, clockShift: shifts } });
       const coords = legs.flatMap((l, i) => (i ? l.leg.coords.slice(1) : l.leg.coords));
       if (!a.ok) { reach.push({ coords, reachKm: a.reachKm }); continue; }
-      const longest = legs.reduce((x, y) => (y.leg.km > x.leg.km ? y : x));
+      const most = legs.reduce((x, y) => (y.leg.km > x.leg.km ? y : x));
       const left = legs.some((l) => l.leg.left) ? legs.reduce((s, l) => ({ tolls: s.tolls + (l.leg.left?.tolls ?? 0), highways: s.highways + (l.leg.left?.highways ?? 0), ferries: s.ferries + (l.leg.left?.ferries ?? 0) }), { tolls: 0, highways: 0, ferries: 0 }) : undefined;
-      done.push({ left, plain: legs.find((l) => l.leg.plain)?.leg.plain, name: longest.leg.road, coords, route, pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
+      done.push({ left, plain: legs.find((l) => l.leg.plain)?.leg.plain, name: most.leg.road, coords, route, score: scoreKWh(energyModel(o), route, a.result.fastest.detourKm), pointKm, km: endsKm.at(-1)!, ...a.result, zones, shifts });
     }
     return { done, reach };
   }
@@ -380,6 +413,37 @@ export class Session {
     const found = await this.acrossGap(trip, points, direct, s, leaveAt, options, wayNotes, known, o, ready, far);
     if (!found) throw await this.explain(last.reach, points, trip, roads, s, leaveAt, options);
     return answer(found.first.done, true);
+  }
+
+  private calmLegs = new Map<string, CachedLeg[]>();
+  /**
+   * Efficient's one extra road. The road service only offers quick ones, so the one without highways, usually slower and
+   * steadier, is asked for by itself. It's dropped before any other lookup when it takes too long.
+   */
+  async withoutHighways(trip: Trip, s: Settings, p: Planned, signal?: AbortSignal): Promise<Road | undefined> {
+    const base = suggest(p, 'fastest', s), points = p.points;
+    const apart = points.slice(1).reduce((a, x, i) => a + distanceKm(points[i], x), 0);
+    const fast = base.route.points.reduce((a, x, i, all) => a + (i && (x.speedLimitKmh ?? 0) > 95 ? x.km - all[i - 1].km : 0), 0);
+    // Across half the country without a highway always takes far too long.
+    if (s.avoid.highways || base.plain || fast < 3 || apart > 1300) return undefined;
+    const key = points.map((x) => `${x.lat.toFixed(4)},${x.lon.toFixed(4)}`).join('>') + `|${+s.avoid.tolls}${+s.avoid.ferries}`;
+    let legs = this.calmLegs.get(key);
+    if (!legs) {
+      const [found] = await this.services.route(points, { avoid: { ...s.avoid, highways: true }, alternatives: false, quick: true, signal });
+      signal?.throwIfAborted();
+      legs = found.some((l) => l.plain) ? [] : found.map((leg) => ({ leg, pts: legPoints(leg), climbed: false }));
+      this.calmLegs.set(key, legs);
+      if (this.calmLegs.size > 12) this.calmLegs.delete(this.calmLegs.keys().next().value!);
+    }
+    if (!legs.length) return undefined;
+    const { route } = joinLegs(legs.map((l) => l.pts)), driving = new RouteEnergy(route, energyModel(p.options)).minutes(0, route.points.at(-1)!.km);
+    if (driving > longest(base.fastest.totalMinutes) || p.roads.some((r) => Math.abs(r.km - route.points.at(-1)!.km) < 0.3)) return undefined;
+    await this.loadStates(this.feed.states(route.points.filter((_, i) => i % 12 === 0)));
+    await Promise.all([this.climb([legs]), s.weather && this.cells.size ? this.forecast(route.points, p.leaveAt + base.fastest.totalMinutes * 78_000) : true]);
+    signal?.throwIfAborted();
+    const { done } = await this.solve(trip, points, new Map(), [legs], s, p.leaveAt, p.options);
+    signal?.throwIfAborted();
+    return done[0] && { ...done[0], calm: true };
   }
 
   private better = new Map<string, Better>();

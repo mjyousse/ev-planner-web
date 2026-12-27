@@ -205,10 +205,10 @@ function walled(url: string): Promise<any> {
 const list = (ps: LatLon[], k: 'lat' | 'lon') => ps.map((p) => p[k].toFixed(3)).join(',');
 
 /** Mapzen's terrain tiles on AWS Open Data: free, no key, and height is packed in each pixel's color. */
-const TERRAIN = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/9/';
+const TERRAIN = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
 const heights = new Map<string, Promise<Uint8ClampedArray>>();
-function heightTile(x: number, y: number): Promise<Uint8ClampedArray> {
-  const k = `${x}/${y}`;
+function heightTile(z: number, x: number, y: number): Promise<Uint8ClampedArray> {
+  const k = `${z}/${x}/${y}`;
   let t = heights.get(k);
   if (!t) {
     t = (async () => {
@@ -232,9 +232,12 @@ export const tileSpot = (p: LatLon, z = 9) => {
   const x = ((p.lon + 180) / 360) * n, y = ((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2) * n;
   return { x: Math.floor(x), y: Math.floor(y), px: Math.min(255, Math.floor((x % 1) * 256)), py: Math.min(255, Math.floor((y % 1) * 256)) };
 };
+/** The finest height map that takes no more than 30 pictures for this road. A mountain road needs the detail most, and those are the short ones. */
+export const heightZoom = (points: LatLon[]) => [11, 10].find((z) => new Set(points.map((p) => { const t = tileSpot(p, z); return `${t.x}/${t.y}`; })).size <= 30) ?? 9;
 async function groundHeight(points: LatLon[]): Promise<number[]> {
+  const z = heightZoom(points);
   return Promise.all(points.map(async (p) => {
-    const t = tileSpot(p), d = await heightTile(t.x, t.y), i = (t.py * 256 + t.px) * 4;
+    const t = tileSpot(p, z), d = await heightTile(z, t.x, t.y), i = (t.py * 256 + t.px) * 4;
     return d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768;
   }));
 }

@@ -6,8 +6,9 @@ import { powerText } from '../engine/speed';
 import { comparePrice } from '../engine/pricing';
 import type { Road } from '../session';
 import type { TripPoint } from '../store';
-import { ROUTE } from './look';
-import { placeTags, type Box, type Px } from './tags';
+import { hillsOf, roadLine, type SlopePiece } from '../engine/slopes';
+import { HILL, ROUTE } from './look';
+import { placeSigns, placeTags, type Box, type Px } from './tags';
 import { esc } from '../format';
 
 export interface MapEvents {
@@ -73,6 +74,8 @@ export class MapView {
       on.look(out);
     });
     m.on('moveend', () => this.placeLabels());
+    // Town names are only on the map once it has settled.
+    m.on('idle', () => this.placeGrades());
     m.on('zoom', () => this.sizeStops());
     if (cities.length) { this.nameCities(); m.on('moveend', () => this.nameCities()); }
   }
@@ -83,7 +86,7 @@ export class MapView {
   private layers() {
     const m = this.map!;
     if (m.getSource('ribbon')) return;
-    for (const id of ['others', 'ribbon', 'tolls', 'hit', 'rubber', 'chargers']) m.addSource(id, { type: 'geojson', data: NONE });
+    for (const id of ['others', 'ribbon', 'tolls', 'hills', 'hit', 'rubber', 'chargers']) m.addSource(id, { type: 'geojson', data: NONE });
     const round = { 'line-cap': 'round', 'line-join': 'round' } as const;
     const dark = matchMedia('(prefers-color-scheme: dark)').matches;
     const w = (add: number) => ['interpolate', ['linear'], ['zoom'], 4, 3.5 + add, 10, 6 + add] as any;
@@ -98,6 +101,10 @@ export class MapView {
     m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#0A2860' : '#0A3480', 'line-width': w(3.5) } });
     m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? ROUTE.dark : ROUTE.light, 'line-width': w(0) } });
     m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
+    // Whole-trip hills while the trip is on one screen, close-up ones from zoom 8. The road's own color stays on both sides.
+    const hill = HILL[dark ? 'dark' : 'light'];
+    for (const [id, near, range] of [['hills-far', false, { maxzoom: 8 }], ['hills', true, { minzoom: 8 }]] as const) m.addLayer({ id, type: 'line', source: 'hills', ...range, filter: ['==', ['get', 'near'], near], layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': ['match', ['get', 'slope'], ...Object.entries(hill).flat(), 'transparent'] as any, 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.1, 10, 3.6] as any } });
     m.addLayer({ id: 'rubber', type: 'line', source: 'rubber', layout: round, paint: { 'line-color': dark ? '#F1F4F9' : '#0D1420', 'line-width': 2.5, 'line-dasharray': [1.5, 2] } });
     m.addLayer({ id: 'hit', type: 'line', source: 'hit', layout: round, paint: { 'line-color': '#000', 'line-width': 26, 'line-opacity': 0 } });
   }
@@ -116,11 +123,11 @@ export class MapView {
 
   // The trip
 
-  private last?: [TripPoint[], Road, TripPlan, OtherRoad[]];
+  private last?: [TripPoint[], Road, TripPlan, OtherRoad[], boolean];
   /** `others` are the gray roads. A label for the chosen one comes with them when there's something to compare. */
-  show(points: TripPoint[], road: Road, plan: TripPlan, tags: OtherRoad[]) {
+  show(points: TripPoint[], road: Road, plan: TripPlan, tags: OtherRoad[], hilly = true) {
     const others = tags.filter((o) => !o.chosen);
-    this.last = [points, road, plan, tags];
+    this.last = [points, road, plan, tags, hilly];
     this.road = road;
     this.near = new Set(road.nearby.map((c) => c.id));
     this.dots();
@@ -131,10 +138,71 @@ export class MapView {
       this.set('hit', [line(road.coords)]);
       this.set('rubber', []);
       this.map!.setPaintProperty('ribbon', 'line-opacity', 1);
+      this.set('hills', hilly ? this.stripe(road) : []);
     });
+    this.grade(hilly ? road : undefined);
     this.sizeStops();
     if (!this.holding) this.place(points, plan);
     this.label(tags);
+  }
+
+  private stripes = new WeakMap<Road, GeoJSON.Feature[]>();
+  /** Where the road climbs and drops, in pieces that follow its bends. */
+  private stripe(road: Road): GeoJSON.Feature[] {
+    let out = this.stripes.get(road);
+    if (!out) {
+      const hills = hillsOf(road.route), at = hills && roadLine(road.coords, road.route.points);
+      const pieces = (list: SlopePiece[], near: boolean) => list.filter((p) => p.slope !== 'flat').map((p) => line(at!.cut(p.from, p.to), { slope: p.slope, near }));
+      this.stripes.set(road, out = hills ? [...pieces(hills.far, false), ...pieces(hills.near, true)] : []);
+    }
+    return out;
+  }
+
+  private grades: { at: [number, number]; el: HTMLElement; pin: maplibregl.Marker }[] = [];
+  /** Small signs at the hardest hills. */
+  private grade(road?: Road) {
+    this.grades.splice(0).forEach((g) => g.pin.remove());
+    const signs = road && hillsOf(road.route)?.signs;
+    if (!this.map || !signs?.length) return;
+    const on = roadLine(road!.coords, road!.route.points);
+    for (const s of signs) {
+      const el = document.createElement('div'), at = on.at((s.from + s.to) / 2);
+      el.className = `grade ${s.peak > 0 ? 'up' : 'down'}`;
+      el.innerHTML = `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1 9.5 9h-9z"/></svg>${Math.round(Math.abs(s.peak))}%`;
+      el.setAttribute('aria-label', `${Math.round(Math.abs(s.peak))}% ${s.peak > 0 ? 'climb' : 'drop'}`);
+      el.style.visibility = 'hidden';
+      this.grades.push({ at, el, pin: new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(at).addTo(this.map) });
+    }
+    this.placeGrades();
+  }
+  /** They give way to the stops, the road labels and the names of towns. */
+  private placeGrades() {
+    const m = this.map;
+    if (!m || !this.grades.length || !this.road) return;
+    const { box, view } = this.boxes(), z = m.getZoom();
+    const taken = [...this.pins.map((p) => p.getElement()), ...this.tags.filter((t) => t.el.style.visibility !== 'hidden').map((t) => t.el), ...m.getContainer().querySelectorAll('.maplibregl-ctrl-group, .city')].map(box);
+    const layers = ['city', 'small-town', 'state'].filter((l) => m.getLayer(l));
+    if (layers.length && this.ready) for (const f of m.queryRenderedFeatures({ layers })) {
+      if (f.geometry.type !== 'Point') continue;
+      // The map draws these itself, so their size is worked out from the letters.
+      const p = m.project(f.geometry.coordinates as [number, number]), size = Math.min(Math.max(12 + (z - 4) * 1.35, 11), 20), em = String(f.properties.name_en ?? f.properties['name:latin'] ?? f.properties.name ?? '').length * 0.6;
+      const w = Math.min(em, 8) * size, h = Math.ceil(em / 8) * size * 1.25;
+      taken.push({ x: p.x - w / 2, y: p.y - h / 2, w, h });
+    }
+    const step = Math.max(1, Math.floor(this.road.coords.length / 1500));
+    const road = this.road.coords.filter((_, i, a) => i % step === 0 || i === a.length - 1).map((c): Px => { const p = m.project(c); return [p.x, p.y]; });
+    const px = this.grades.map((g): Px => { const p = m.project(g.at); return [p.x, p.y]; });
+    placeSigns(this.grades.map((g, i) => ({ at: px[i], w: g.el.offsetWidth, h: g.el.offsetHeight })), road, taken, view).forEach((b, i) => {
+      const { el, pin } = this.grades[i];
+      el.style.visibility = b ? '' : 'hidden';
+      if (b) pin.setOffset([b.x + b.w / 2 - px[i][0], b.y + b.h / 2 - px[i][1]]);
+    });
+  }
+
+  /** Measures things on the page from the map's own corner. */
+  private boxes() {
+    const frame = this.map!.getContainer().getBoundingClientRect();
+    return { view: { x: 0, y: 0, w: frame.width, h: frame.height }, box: (el: Element): Box => { const r = el.getBoundingClientRect(); return { x: r.left - frame.left, y: r.top - frame.top, w: r.width, h: r.height }; } };
   }
 
   private tags: { road: OtherRoad; el: HTMLElement; pin: maplibregl.Marker }[] = [];
@@ -160,9 +228,9 @@ export class MapView {
   /** Puts each label beside its road, where the other roads and the stops leave room. Worked out again after every move. */
   private placeLabels() {
     const m = this.map;
-    if (!m || !this.tags.length) return;
-    const frame = m.getContainer().getBoundingClientRect(), view = { x: 0, y: 0, w: frame.width, h: frame.height };
-    const box = (el: Element): Box => { const r = el.getBoundingClientRect(); return { x: r.left - frame.left, y: r.top - frame.top, w: r.width, h: r.height }; };
+    if (!m) return;
+    if (!this.tags.length) { this.placeGrades(); return; }
+    const { box, view } = this.boxes();
     const stops = [...this.pins.map((p) => p.getElement()), ...m.getContainer().querySelectorAll('.maplibregl-ctrl-group')].map(box);
     const roads = this.tags.map(({ road, el }) => {
       const step = Math.max(1, Math.floor(road.coords.length / 1500));
@@ -174,6 +242,7 @@ export class MapView {
       if (!spot) return;
       pin.setLngLat(m.unproject(spot.at)).setOffset([spot.box.x + spot.box.w / 2 - spot.at[0], spot.box.y + spot.box.h / 2 - spot.at[1]]);
     });
+    this.placeGrades();
   }
 
   /** Stop numbers are small while a long trip is all on screen, and grow as you zoom in. */
@@ -195,9 +264,9 @@ export class MapView {
   }
 
   clear(points: (TripPoint | null)[]) {
-    this.label([]);
+    this.label([]); this.grade();
     this.last = undefined; this.road = undefined; this.near = new Set(); this.dots();
-    this.when(() => { for (const s of ['others', 'ribbon', 'tolls', 'hit', 'rubber']) this.set(s, []); });
+    this.when(() => { for (const s of ['others', 'ribbon', 'tolls', 'hills', 'hit', 'rubber']) this.set(s, []); });
     this.place(points.filter((p): p is TripPoint => !!p), undefined, points);
   }
 
@@ -210,7 +279,7 @@ export class MapView {
   }
 
   /** Straight dashes through the places while their order is being changed. */
-  sketch(points: LatLon[]) { this.when(() => { this.set('rubber', points.length > 1 ? [line(points.map((p) => [p.lon, p.lat]))] : []); this.map!.setPaintProperty('ribbon', 'line-opacity', points.length ? 0.35 : 1); }); }
+  sketch(points: LatLon[]) { this.when(() => { this.set('rubber', points.length > 1 ? [line(points.map((p) => [p.lon, p.lat]))] : []); this.map!.setPaintProperty('ribbon', 'line-opacity', points.length ? 0.35 : 1); if (points.length) this.set('hills', []); }); if (points.length) this.grade(); }
 
   private place(points: TripPoint[], plan?: TripPlan, all: (TripPoint | null)[] = points) {
     const m = this.map;

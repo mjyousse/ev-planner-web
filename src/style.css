@@ -3,12 +3,14 @@
   color-scheme: light dark;
   --ground: #F4F6FA; --surface: #FFF; --ink: #0D1420; --muted: #566173; --line: #DFE5ED; --accent: #1456C9; --go: #1456C9;
   --sign: #0B3C91; --drive: #2E7BFF; --charge: #FFB800; --on-charge: #1A1300; --stay: #566173; --toll: #6A3D9A; --warn: #C0341D; --warn-soft: #FCEAE6; --soft: #E2ECFD;
+  --climb: #FF8A5C; --steep-climb: #A81C10; --drop: #5FE0B0; --steep-drop: #0A7F5C;
   --subtle: #F0F3F9; --control: #EBEFF6; --edge: #CFD7E2; --shade: 0 6px 24px rgb(13 20 32 / .16);
   --num: 'Overpass', system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) { :root {
   --ground: #0A0E16; --surface: #161C27; --ink: #F1F4F9; --muted: #A2ADBE; --line: #283142; --accent: #7FB0FF; --go: #1F6BEE;
   --sign: #123C80; --drive: #4C92FF; --charge: #FFC93C; --stay: #A2ADBE; --toll: #C3A6F5; --warn: #FF8268; --warn-soft: #3B1B16; --soft: #152C55;
+  --climb: #FFA98A; --steep-climb: #FF5A3D; --drop: #8DF0CB; --steep-drop: #22B889;
   --subtle: #1D2532; --control: #252E3D; --edge: #3A465A; --shade: 0 6px 24px rgb(0 0 0 / .5);
 } }
 * { box-sizing: border-box; margin: 0; }
@@ -63,8 +65,8 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 .hint.toll i { width: 18px; height: 6px; border-radius: 4px; background: var(--toll); margin-top: 7px; flex: none; }
 
 #ways { margin-top: 12px; display: grid; gap: 9px; }
-.modes { display: grid; grid-template-columns: 1fr 1fr; background: var(--control); border-radius: 15px; padding: 4px; }
-.modes button { text-align: left; padding: 9px 13px 8px; border-radius: 11px; line-height: 1.25; }
+.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--control); border-radius: 15px; padding: 4px; }
+.modes button { text-align: left; padding: 9px 11px 8px; border-radius: 11px; line-height: 1.25; }
 .modes b { display: block; font-size: 15px; }
 .modes span, .roads span { font-size: 13.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .modes [aria-pressed=true] { background: var(--surface); box-shadow: 0 1px 4px rgb(0 0 0 / .13); }
@@ -78,6 +80,10 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 .roads b::before { content: ''; display: inline-block; width: 13px; height: 13px; border-radius: 9px; box-shadow: inset 0 0 0 1.5px var(--muted); margin-right: 9px; vertical-align: -1px; }
 .roads [aria-pressed=true] b::before { box-shadow: inset 0 0 0 4px var(--accent); }
 .roads [aria-pressed=true] { background: var(--surface); } .roads [aria-pressed=true] span { color: var(--ink); font-weight: 600; }
+/* The road as the map draws it, with the hill's color inside. */
+.hills { display: flex; flex-wrap: wrap; gap: 3px 16px; align-items: center; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hills span { display: flex; align-items: center; gap: 8px; } .hills small { font-size: 14px; font-weight: 400; color: var(--muted); }
+.hills i { width: 28px; height: 10px; border-radius: 5px; border: 2px solid var(--drive); } .hills .up { background: linear-gradient(90deg, var(--climb) 50%, var(--steep-climb) 50%); } .hills .down { background: linear-gradient(90deg, var(--drop) 50%, var(--steep-drop) 50%); }
 .avoid { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .avoid > span { font-size: 14px; color: var(--muted); margin-right: 2px; }
 .avoid button { border: 1.5px solid var(--edge); border-radius: 99px; padding: 5px 13px; font-size: 14px; font-weight: 600; }
@@ -114,10 +120,10 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 .ghost:hover, .grip:hover { background: var(--control); color: var(--ink); }
 .ghost .i { width: 16px; height: 16px; }
 
-.leg { display: flex; gap: 11px; padding: 9px 0 9px 52px; font-size: 13.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.leg { display: flex; flex-wrap: wrap; gap: 0 11px; padding: 9px 0 9px 52px; font-size: 13.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .leg::before, .charge::before { content: ''; position: absolute; left: 41px; top: 0; bottom: 0; width: 4px; background: var(--edge); }
 .leg span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 3px; background: currentColor; vertical-align: middle; margin-right: 11px; opacity: .7; }
-.leg { padding-left: 62px; }
+.leg { padding-left: 62px; } .leg em { flex-basis: 100%; font-style: normal; }
 
 .charge { padding-left: 22px; }
 .charge .head { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 0 12px; width: 100%; text-align: left; position: relative; border-radius: 12px; padding: 5px 8px 5px 4px; }
@@ -204,6 +210,8 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 .road-tag b { display: block; font: 800 17px/1.15 var(--num); } .road-tag span { color: #566173; }
 .road-tag.chosen { background: #0B3C91; color: #FFF; box-shadow: 0 0 0 1.5px #FFF, 0 2px 8px rgb(0 0 0 / .35); pointer-events: none; } .road-tag.chosen span { color: #DCE7FB; }
 button.road-tag:hover { box-shadow: 0 0 0 2.5px #1456C9, 0 3px 10px rgb(0 0 0 / .3); }
+.grade { display: flex; align-items: center; gap: 3px; background: #A81C10; color: #FFF; border-radius: 6px; padding: 4px 6px 2px; font: 800 12.5px/1.1 var(--num); box-shadow: 0 0 0 1.5px #FFF, 0 1px 5px rgb(0 0 0 / .3); pointer-events: none; z-index: 1; }
+.grade.down { background: #0A7F5C; } .grade svg { width: 8px; height: 8px; fill: currentColor; margin-top: -2px; } .grade.down svg { transform: rotate(180deg); }
 .pin .say { position: absolute; left: 50%; bottom: calc(100% + 12px); transform: translateX(-50%); background: #0D1420; color: #FFF; font: 700 14px/1.2 var(--num); padding: 7px 11px 5px; border-radius: 9px; white-space: nowrap; pointer-events: none; }
 .spot { width: 20px; height: 20px; border-radius: 99px; border: 4px solid #0D1420; background: #FFF; pointer-events: none; }
 .spot span { position: absolute; left: 24px; top: -5px; background: #0D1420; color: #FFF; font-size: 13px; font-weight: 600; padding: 3px 9px; border-radius: 7px; white-space: nowrap; }

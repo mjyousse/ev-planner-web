@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.13.0 (2026-12-27)
+
+**Hills along the whole road**
+- The road on the map has a stripe down its middle where it climbs or drops: orange and red going up, light and dark green going down. Flat road has none. It gets more detailed as you zoom in.
+- Up to four small signs mark the hardest hills, like "5%" with an arrow up or down.
+- The panel says how many feet the road goes up and down in all, and the steepest part. Each leg in the list has its own.
+- Shorter trips use a finer height map, which matters most in the mountains.
+
+**Efficient, beside Cheapest and Fastest**
+- Efficient picks the road that uses the least energy: flatter, slower, shorter, or some of each. It says how much energy it saves and how much longer it takes.
+- It never takes more than a fifth longer than the fastest road (or ten minutes on a short trip), and it has to save at least 3%.
+- It also looks for a road without highways, which the usual choices never include.
+- All three are there before you plan too, and each shows its own price and time after.
+- Options has "Start each trip with", for the choice you want first.
+- The free road service doesn't know traffic, lights or stop signs, so Efficient goes by speed limits, hills and weather.
+
 ## 0.12.1 (2026-12-27)
 
 - Two Superchargers in California, East Palo Alto and San Mateo Park Place, say "not confirmed" for other cars, because the listing and the prices disagree.

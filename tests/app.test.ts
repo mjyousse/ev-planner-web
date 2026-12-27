@@ -6,7 +6,7 @@ vi.mock('maplibre-gl', () => ({ default: { Map: class { constructor() { throw ne
 import { App, gapText, tidy } from '../src/app';
 import { placeTags, spots } from '../src/ui/tags';
 import { PAGE } from '../src/page';
-import { point, type Trip } from '../src/store';
+import { decodeTrip, encodeTrip, point, type Trip } from '../src/store';
 import { offline } from './helpers';
 
 const env = offline();
@@ -22,10 +22,12 @@ const settled = async (a: App) => { for (let i = 0; i < 400; i++) { await new Pr
 const names = (a: App) => a.trip.points.map((p) => p?.name ?? null);
 let app: App;
 
-async function open(places: string[]) {
+async function open(places: string[], services = env.services) {
+  // The page before this one may still be looking things up, and would draw over it.
+  (app as any)?.ctl?.abort();
   localStorage.clear();
   document.body.innerHTML = `<div id="app">${PAGE}</div>`;
-  app = new App({ services: env.services, feed: env.feed, mapStyle: () => ({}) as any, shareable: true });
+  app = new App({ services, feed: env.feed, mapStyle: () => ({}) as any, shareable: true });
   const pts = await Promise.all(places.map(async (n) => point(await city(n))));
   app.change((t: Trip) => { t.points = pts; }, true);
   await settled(app);
@@ -170,6 +172,47 @@ describe('the page', () => {
     click('[data-mode=fastest]');
     expect(app.planned).toBe(p);
     expect(app.trip.mode).toBe('fastest');
+  });
+
+  it('offers Efficient beside the other two, says why, and goes back to the quickest road', async () => {
+    const hilly = { ...env.services, elevation: async (p: { lat: number; lon: number }[]) => p.map((x) => 200 + 60 * Math.sin(x.lon * 30)) };
+    await open(['Albany', 'Buffalo'], hilly);
+    const tabs = () => [...document.querySelectorAll('.modes button')].map((b) => [b.querySelector('b')!.textContent, b.getAttribute('aria-pressed')]);
+    expect(tabs()).toEqual([['Cheapest', 'true'], ['Fastest', 'false'], ['Efficient', 'false']]);
+    expect(document.querySelectorAll('.modes span')).toHaveLength(3);
+    expect(document.querySelector('.hills')!.textContent).toMatch(/^Up [\d,]+ ftDown [\d,]+ ft/);
+    expect(document.querySelector('#list .leg em')!.textContent).toMatch(/^Up [\d,]+ ft, down [\d,]+ ft$/);
+    // The road without highways comes in after the rest.
+    for (let i = 0; i < 200 && !app.planned!.calm; i++) await new Promise((r) => setTimeout(r, 10));
+    const promised = document.querySelectorAll('.modes span')[2].innerHTML;
+    click('[data-mode=efficient]');
+    const p = app.planned!, on = p.roads[p.road];
+    expect(document.querySelectorAll('.modes span')[2].innerHTML).toBe(promised);
+    expect(document.querySelector('#ways .hint')!.textContent).toMatch(/^Uses \d+% less energy than the fastest road and takes .+ longer\. It’s (flatter and )?slower\.$/);
+    expect(document.querySelector('.roads button small')!.textContent).toBe('Suggested');
+    // Another road picked by hand is measured from the suggested one, and nothing claims it's the efficient one.
+    document.querySelectorAll<HTMLElement>('.roads button')[1].click();
+    expect(p.roads[p.road]).not.toBe(on);
+    expect(document.querySelector('.roads button small')!.textContent).toBe('Suggested'); expect(document.querySelector('#ways .hint.plain')?.textContent ?? '').not.toMatch(/energy/);
+    click('[data-mode=fastest]');
+    expect(p.roads[p.road].fastest.totalMinutes).toBe(Math.min(...p.roads.map((r) => r.fastest.totalMinutes)));
+    expect(p.roads.some((r) => r.calm)).toBe(false);
+  });
+
+  it('shows the three choices before a trip is planned, and starts each trip with the one in the options', async () => {
+    localStorage.clear();
+    document.body.innerHTML = `<div id="app">${PAGE}</div>`;
+    app = new App({ services: env.services, feed: env.feed, mapStyle: () => ({}) as any, shareable: true });
+    expect(document.querySelectorAll('.modes button')).toHaveLength(3);
+    click('[data-mode=efficient]');
+    expect(document.querySelector('.modes [aria-pressed=true]')!.textContent).toBe('Efficient'); expect(document.querySelector('#ways .hint')!.textContent).toMatch(/^The road that uses the least energy/);
+    click('#car');
+    const box = [...document.querySelectorAll('dialog')].at(-1)!, pick = box.querySelector<HTMLSelectElement>('[name=startWith]')!;
+    pick.value = 'fastest'; box.close();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.trip.mode).toBe('fastest'); expect(JSON.parse(localStorage.getItem('evp.v5.settings')!).startWith).toBe('fastest');
+    const link = encodeTrip({ ...app.trip, mode: 'efficient', points: [point(await city('Miami')), point(await city('Orlando'))] }, app.settings);
+    expect(decodeTrip(link)!.trip.mode).toBe('efficient');
   });
 
   it('opens and closes the options and keeps a change', async () => {

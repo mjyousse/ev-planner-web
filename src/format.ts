@@ -6,6 +6,8 @@ export const money = (d: number) => `$${d.toFixed(2)}`;
 export const about = (d: number) => (d >= 5 ? `$${Math.round(d)}` : dollars(d));
 export const dollars = (d: number) => (d >= 100 ? `$${Math.round(d)}` : `$${d.toFixed(2)}`);
 export const distance = (km: number, miles: boolean) => { const v = miles ? km / KM_PER_MI : km; return `${v < 10 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v).toLocaleString('en-US')} ${miles ? 'mi' : 'km'}`; };
+/** Feet or meters the way people say them: "990 ft", "3,400 ft". */
+export const height = (m: number, miles: boolean) => { const v = miles ? m * 3.28084 : m, r = v < 1000 ? 10 : 50; return `${(Math.round(v / r) * r).toLocaleString('en-US')} ${miles ? 'ft' : 'm'}`; };
 export function duration(min: number): string {
   const m = Math.max(0, Math.round(min));
   if (m < 60) return `${m} min`;

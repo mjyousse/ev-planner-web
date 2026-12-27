@@ -6,6 +6,8 @@ export interface RoutePoint {
   /** Distance from the start, km. */
   km: number;
   elevationM: number;
+  /** The ground's height right here, m. `elevationM` is evened out over a few km for the battery math. */
+  groundM?: number;
   /** Forecast wind at vehicle height, m/s, and the direction it blows from. */
   windMs?: number;
   windFromDeg: number;

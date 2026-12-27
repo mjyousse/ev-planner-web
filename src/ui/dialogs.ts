@@ -7,7 +7,7 @@ import { EnergyModel } from '../engine/energy';
 import { BUILT_INS, capacityText, isTeslaCar, type VehicleProfile } from '../engine/vehicles';
 import { distance, esc } from '../format';
 import { appleLink, googleLinks, type NavStop } from '../links';
-import type { Settings } from '../store';
+import { MODES, type Mode, type Settings } from '../store';
 import { icon } from './look';
 
 /** Opens a dialog, closes on Escape, its X, or a click outside, and hands back when it's gone. */
@@ -29,6 +29,8 @@ const check = (name: string, on: boolean, title: string, sub = '') => `<label cl
 const range = (name: string, v: number, min: number, max: number, step: number, title: string, unit: string, sub = '') =>
   `<label class="range"><span>${title}<output data-for="${name}">${unit.replace('#', String(v))}</output></span><input type="range" name="${name}" min="${min}" max="${max}" step="${step}" value="${v}" data-unit="${esc(unit)}">${sub ? `<small>${sub}</small>` : ''}</label>`;
 
+export const MODE_NAME: Record<Mode, string> = { cheapest: 'Cheapest', fastest: 'Fastest', efficient: 'Efficient' };
+
 /** Every setting on one page. Hands back the new settings when closed, or undefined when nothing changed. */
 export async function editSettings(s: Settings): Promise<Settings | undefined> {
   const v = BUILT_INS.find((b) => b.id === s.vehicleId)!, p = s.port[v.id] ?? { port: v.port, adapters: v.adapters };
@@ -41,6 +43,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
       <div class="checks" data-adapters></div>
       ${range('usePct', s.usePct, 70, 150, 5, 'Energy use', '#%', '100% is the usual for this car. Raise it for a roof box, a trailer or a lead foot.')}</fieldset>
     <fieldset><legend>Driving</legend>
+      <label class="line">Start each trip with<select name="startWith">${MODES.map((m) => `<option value="${m}"${m === s.startWith ? ' selected' : ''}>${MODE_NAME[m]}</option>`).join('')}</select></label>
       ${range('speedPct', s.speedPct, 80, 120, 5, 'Speed', '#% of the limit')}
       ${range('maxMph', s.maxMph, 55, 90, 5, 'Never faster than', '# mph')}
       ${check('weather', s.weather, 'Use the forecast', 'Wind, cold and heat for the hour you pass each place')}</fieldset>
@@ -85,7 +88,7 @@ export async function editSettings(s: Settings): Promise<Settings | undefined> {
     const ports = { ...s.port };
     if (usual) delete ports[c.id]; else ports[c.id] = { port, adapters: ads };
     next = { ...s, vehicleId: c.id, port: ports, usePct: n('usePct'), speedPct: n('speedPct'), maxMph: n('maxMph'), weather: b('weather'), minSoC: n('minSoC'), maxSoC: Math.max(n('maxSoC'), n('minSoC') + 20),
-      stopsBias: n('stopsBias') / 100, cheapestMaxExtra: n('cheapestMaxExtra'), preferBigger: b('preferBigger'), skipDealers: b('skipDealers'), teslaMember: b('teslaMember'), tollTag: b('tollTag'),
+      stopsBias: n('stopsBias') / 100, cheapestMaxExtra: n('cheapestMaxExtra'), preferBigger: b('preferBigger'), skipDealers: b('skipDealers'), teslaMember: b('teslaMember'), tollTag: b('tollTag'), startWith: get('startWith').value as Mode,
       networks: [...form.querySelectorAll<HTMLInputElement>('[name=net]:checked')].map((x) => x.value), maxPrice: n('maxPrice') / 100, miles: !b('km') };
   }, { capture: true });
   await closed;
@@ -161,7 +164,7 @@ function qr(text: string): string {
 }
 
 /** Ways to get the trip onto a phone. `share` is this page with the trip in it, when the page has an address to share. */
-export function sendTrip(stops: NavStop[], avoid: Settings['avoid'], share: string | undefined) {
+export function sendTrip(stops: NavStop[], avoid: Settings['avoid'], share: string | undefined, own = false) {
   const google = googleLinks(stops, avoid), apple = appleLink(stops, avoid);
   const charges = stops.filter((s) => s.kind === 'charge').length;
   const ways: { id: string; name: string; links: string[]; note: string }[] = [
@@ -175,7 +178,7 @@ export function sendTrip(stops: NavStop[], avoid: Settings['avoid'], share: stri
     const w = ways[way], link = w.links[part];
     box.querySelectorAll('[data-way]').forEach((b, i) => b.setAttribute('aria-pressed', String(i === way)));
     box.querySelector('[data-way-box]')!.innerHTML = `${w.links.length > 1 ? `<div class="seg small">${w.links.map((_, i) => `<button type="button" data-part="${i}" aria-pressed="${i === part}">Part ${i + 1}</button>`).join('')}</div>` : ''}
-      ${qr(link)}<p>Point your phone’s camera at the code.${w.id !== 'share' && charges ? ` ${charges === 1 ? 'Your charging stop is' : `All ${charges} charging stops are`} in it.` : ''} ${w.note}</p>
+      ${qr(link)}<p>Point your phone’s camera at the code.${w.id !== 'share' && charges ? ` ${charges === 1 ? 'Your charging stop is' : `All ${charges} charging stops are`} in it.` : ''} ${w.note}${own && w.id !== 'share' ? ' It picks its own road between the stops, so it may not keep to the one you chose here.' : ''}</p>
       <div class="acts wide"><a class="button" href="${esc(link)}" target="_blank" rel="noopener">Open here</a><button type="button" data-copy>Copy link</button></div>`;
   };
   box.addEventListener('click', async (e) => {

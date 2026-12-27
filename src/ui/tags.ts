@@ -20,6 +20,22 @@ export function spots(line: Px[], view: Box, step = 7): Px[] {
   return out;
 }
 
+/** A spot right beside the road for each small sign, off everything in `taken`. Undefined where there's no room. */
+export function placeSigns(signs: { at: Px; w: number; h: number }[], road: Px[], taken: Box[], view: Box): (Box | undefined)[] {
+  const line = spots(road, view, 5), used = [...taken];
+  return signs.map(({ at, w, h }) => {
+    let best: Box | undefined, least = Infinity;
+    for (const gap of [7, 14]) for (const [sx, sy] of [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1]]) {
+      const box = { x: at[0] - w / 2 + sx * (w / 2 + gap), y: at[1] - h / 2 + sy * (h / 2 + gap), w, h };
+      if (box.x < view.x + 4 || box.y < view.y + 4 || box.x + w > view.x + view.w - 4 || box.y + h > view.y + view.h - 4 || used.some((u) => hit(box, u, 3))) continue;
+      const cost = line.reduce((n, p) => n + (away(p, box) < 4 ? 1 : 0), 0) * 3 + gap / 7 + (sx && sy ? 0.5 : 0);
+      if (cost < least) { least = cost; best = box; }
+    }
+    if (best) used.push(best);
+    return best;
+  });
+}
+
 /**
  * A place for each road's label, in the order of `roads`, the chosen one first: the spot on its road and the label's box. Undefined for a road
  * that isn't on screen or never leaves the others.

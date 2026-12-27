@@ -35,7 +35,10 @@ it('labels every road, chosen one in its own color, and keeps stop numbers small
   const at = (x: number, y: number): [number, number] => [x / 100 - 100, 40 - y / 100];
   const top = [at(100, 300), at(250, 150), at(550, 150), at(700, 300)], low = [at(100, 300), at(250, 450), at(550, 450), at(700, 300)];
   const stop = (i: number) => ({ chargeMinutes: 20, pinned: false, charger: { id: i, name: `S${i}`, lon: at(150 + i * 80, 450)[0], lat: at(0, 450)[1] } });
-  const show = (stops: number) => view.show([{ lon: -99, lat: 37, name: 'a' }, { lon: -93, lat: 37, name: 'b' }] as any, { coords: low, nearby: [], tolls: [] } as any, { stops: Array.from({ length: stops }, (_, i) => stop(i)) } as any,
+  // Up the first stretch at 5%, flat along the bottom, and down the last at 4%.
+  const spread = low.map(([lon, lat], i) => ({ lon, lat, km: i * 40, windFromDeg: 0, elevationM: 0 }));
+  const ground = { hasElevation: true, points: Array.from({ length: 121 }, (_, i) => { const a = spread[Math.min(Math.floor(i / 40), 2)], b = spread[Math.min(Math.floor(i / 40), 2) + 1], f = i / 40 - Math.min(Math.floor(i / 40), 2); return { lon: a.lon + (b.lon - a.lon) * f, lat: a.lat + (b.lat - a.lat) * f, km: i, windFromDeg: 0, elevationM: i < 6 ? i * 50 : i < 110 ? 250 : i < 115 ? 250 - (i - 109) * 40 : 10 }; }) };
+  const show = (stops: number) => view.show([{ lon: -99, lat: 37, name: 'a' }, { lon: -93, lat: 37, name: 'b' }] as any, { coords: low, route: ground, nearby: [], tolls: [] } as any, { stops: Array.from({ length: stops }, (_, i) => stop(i)) } as any,
     [{ id: '', coords: low, miles: '604 mi', time: '9 h', chosen: true }, { id: 'r1', coords: top, miles: '620 mi', time: '10 h' }]);
   show(6);
   const tags = [...box.querySelectorAll<HTMLElement>('.road-tag')];
@@ -51,6 +54,15 @@ it('labels every road, chosen one in its own color, and keeps stop numbers small
   m.zoom = 5; show(2);
   expect(box.classList.contains('far')).toBe(false);
   expect(box.querySelectorAll('.road-tag')).toHaveLength(2);
+  // The hills: a stripe over the road, coarser from far away, and a sign beside each hard one.
+  const hills = m.sources.hills.data.features.map((f: any) => [f.properties.near, f.properties.slope]);
+  expect(hills.filter((h: any) => h[0]).map((h: any) => h[1])).toContain('steep-climb'); expect(hills.some((h: any) => !h[0])).toBe(true);
+  expect(hills.some((h: any) => h[1] === 'flat')).toBe(false);
+  const order = m.layers.map((l: any) => l.id);
+  expect(order.indexOf('hills')).toBeGreaterThan(order.indexOf('tolls')); expect(order.indexOf('hills')).toBeLessThan(order.indexOf('hit'));
+  expect([...box.querySelectorAll('.grade')].map((g) => g.textContent)).toEqual(['5%', '4%']);
+  view.sketch([{ lat: 38, lon: -99 }, { lat: 38, lon: -93 }]);
+  expect(m.sources.hills.data.features).toEqual([]); expect(box.querySelector('.grade')).toBeNull();
   view.clear([]);
-  expect(box.querySelectorAll('.road-tag, .sign-pin')).toHaveLength(0);
+  expect(box.querySelectorAll('.road-tag, .sign-pin, .grade')).toHaveLength(0);
 });

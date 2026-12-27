@@ -5,14 +5,16 @@ import { rateText, teslaSiteOpen, type Station } from './engine/pricing';
 import { fastEnough, powerText, slowerNote, speedText } from './engine/speed';
 import { carCanUse, KM_PER_MILE, paysTeslaRate, planCautions, withinLimits } from './engine/trip';
 import { isTeslaCar, siteKW } from './engine/vehicles';
-import { about, clock, distance, dollars, duration, esc, monthDay, pct, weekday } from './format';
+import { about, clock, distance, dollars, duration, esc, height, monthDay, pct, weekday } from './format';
 import { navStops } from './links';
 import type { FeedSource } from './services/feed';
 import type { Place, Services } from './services/net';
-import { bestRoad, NoWayError, planOf, Session, tollOf, type Planned, type Road } from './session';
-import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, type Settings, type Trip, type TripPoint } from './store';
+import { NoWayError, planOf, Session, showRoad, suggest, tollOf, type Planned, type Road } from './session';
+import { ALREADY, whyEfficient } from './engine/efficient';
+import { hillsOf, MIN_HILL_M } from './engine/slopes';
+import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadTrip, moved, newTrip, point, saveSettings, saveTrip, shorterOrder, vehicleOf, MODES, type Mode, type Settings, type Trip, type TripPoint } from './store';
 import { timeline, zoneAt, type Block } from './timeline';
-import { editSettings, pickCharger, pickLeave, sendTrip, speedPicker } from './ui/dialogs';
+import { editSettings, MODE_NAME, pickCharger, pickLeave, sendTrip, speedPicker } from './ui/dialogs';
 import { listHTML } from './ui/list';
 import { icon } from './ui/look';
 import { MapView, type OtherRoad } from './ui/map';
@@ -88,7 +90,7 @@ export class App {
   constructor(private env: Env) {
     this.settings = loadSettings();
     const linked = env.shareable ? decodeTrip(location.hash.match(/^#t=([\w-]+)$/)?.[1] ?? '') : undefined;
-    this.trip = linked?.trip ?? loadTrip() ?? newTrip();
+    this.trip = linked?.trip ?? loadTrip() ?? newTrip(this.settings.startWith);
     if (linked) { this.settings = { ...this.settings, vehicleId: linked.vehicleId ?? this.settings.vehicleId, avoid: linked.avoid ?? this.settings.avoid, minKW: linked.minKW ?? this.settings.minKW }; history.replaceState(null, '', location.pathname + location.search); }
     if (this.trip.leaveAt && this.trip.leaveAt < Date.now()) this.trip.leaveAt = null;
     this.session = new Session(env.services, env.feed, env.makeWorker);
@@ -166,7 +168,7 @@ export class App {
     return from.p.roads.map((road, i) => ({ p: from.p, i, road, mine: from === this.mine })).filter((o) => !same(o.road) && (!o.mine || o.i === o.p.road)).slice(0, 3);
   }
   private roadName(r: Road, i: number, mine: boolean) { return mine ? (i && r.name === 'Best chargers' ? 'Your road, best chargers' : 'Your road') : shortRoad(r.name) || (i ? `Road ${i + 1}` : 'Direct'); }
-  private figures(r: Road) { const x = planOf(r, this.trip.mode); return { km: r.km, minutes: x.totalMinutes, cost: x.totalCost + tollOf(r) }; }
+  private figures(r: Road, mode = this.trip.mode) { const x = planOf(r, mode); return { km: r.km, minutes: x.totalMinutes, cost: x.totalCost + tollOf(r) }; }
 
   private peekGap(road: Road, plan: TripPlan): Gap { const was = this.planned!.roads[this.planned!.road], x = planOf(was, this.trip.mode); return minus({ km: road.km, minutes: plan.totalMinutes, cost: plan.totalCost }, { km: was.km, minutes: x.totalMinutes, cost: x.totalCost }); }
 
@@ -220,7 +222,7 @@ export class App {
       // While something is held, the road as it was stays on the map to compare with.
       const lines = this.peek && this.planned ? [tag(this.planned.roads[this.planned.road], 'r')] : [...n.p.roads.flatMap((r, i) => (i === n.p.road ? [] : [tag(r, `r${i}`)])), ...this.others().map((o, i) => tag(o.road, `o${i}`))];
       if (lines.length && !this.peek) lines.unshift({ ...tag(n.p.roads[n.p.road], ''), chosen: true });
-      this.shown = n.p.points; this.map.show(n.p.points, n.p.roads[n.p.road], n.plan, lines);
+      this.shown = n.p.points; this.map.show(n.p.points, n.p.roads[n.p.road], n.plan, lines, !this.peek && !this.dragging);
       if (this.peek) this.map.tell(gapText(this.peekGap(n.p.roads[n.p.road], n.plan), this.settings.miles));
     }
     else { this.shown = this.trip.points.filter((p): p is TripPoint => !!p); this.map.clear(this.trip.points); }
@@ -257,16 +259,42 @@ export class App {
 
   private ways(n: ReturnType<App['now']>) {
     const box = $('ways'), s = this.settings;
-    if (!n) { box.innerHTML = this.avoidRow() + this.speedRow(); return; }
-    const p = n.p, road = p.roads[p.road], fast = road.fastest, cheap = road.cheapest ?? road.fastest;
-    const tab = (mode: Trip['mode'], name: string, x: TripPlan) => `<button type="button" data-act="mode" data-mode="${mode}" aria-pressed="${this.trip.mode === mode}"><b>${name}</b><span>${tollOf(road) ? about(x.totalCost + tollOf(road)) : dollars(x.totalCost)}, ${duration(x.totalMinutes)}</span></button>`;
+    const mode = this.trip.mode, tab = (m: Mode, facts = '') => `<button type="button" data-act="mode" data-mode="${m}" aria-pressed="${mode === m}"><b>${MODE_NAME[m]}</b>${facts}</button>`;
+    const modes = (facts: (m: Mode) => string, word: string) => `<div class="modes" role="group" aria-label="What matters more">${MODES.map((m) => tab(m, facts(m))).join('')}</div>${word ? `<p class="hint plain">${word}</p>` : ''}`;
+    if (!n) { box.innerHTML = modes(() => '', MODE_WORDS[mode]) + this.avoidRow() + this.speedRow(); return; }
+    const p = n.p, road = p.roads[p.road], own = this.bent(p), best = suggest(p, mode, s), lean = mode === 'efficient';
+    const facts = (m: Mode) => { const f = this.figures(this.roadFor(p, m), m); return `<span>${f.cost < 0.005 ? '' : `${tollOf(this.roadFor(p, m)) ? about(f.cost) : dollars(f.cost)}<br>`}${duration(f.minutes)}</span>`; };
     let word = '';
-    if (road.cheapest && road.pick) { const m = Math.round(road.pick.extraMinutes); word = `Cheapest saves ${dollars(road.pick.netSavings)}${m > 2 ? ` for ${duration(m)} more` : ''}${road.pick.extraKm > 1.6 ? `, after paying for the extra ${distance(road.pick.extraKm, s.miles)}` : ''}.`; }
-    else if (fast.stops.length) word = 'The fastest stops are already about the cheapest.';
-    const own = this.bent(p), rows = [...p.roads.map((r, i) => ({ act: 'road', i, r, name: this.roadName(r, i, own), on: i === p.road })), ...this.others().map((o, i) => ({ act: 'other', i, r: o.road, name: this.roadName(o.road, o.i, o.mine), on: false }))];
-    const now = this.figures(road);
-    const roads = rows.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${rows.map((x) => { const f = this.figures(x.r); return `<button type="button" data-act="${x.act}" data-i="${x.i}" aria-pressed="${x.on}"><b>${esc(x.name)}</b><span>${distance(f.km, s.miles)}, ${duration(f.minutes)}, ${tollOf(x.r) ? about(f.cost) : dollars(f.cost)}${x.on ? '' : `<small>${gapText(minus(f, now), s.miles)}</small>`}</span></button>`; }).join('')}</div>` : '';
-    box.innerHTML = `${fast.stops.length ? `<div class="modes" role="group" aria-label="What matters more">${tab('cheapest', 'Cheapest', cheap)}${tab('fastest', 'Fastest', fast)}</div><p class="hint plain">${word}</p>` : ''}${roads}${this.avoidRow(road)}${this.speedRow()}`;
+    if (lean) word = this.whyLean(p);
+    else if (road.cheapest && road.pick) { const m = Math.round(road.pick.extraMinutes); word = `Cheapest saves ${dollars(road.pick.netSavings)}${m > 2 ? ` for ${duration(m)} more` : ''}${road.pick.extraKm > 1.6 ? `, after paying for the extra ${distance(road.pick.extraKm, s.miles)}` : ''}.`; }
+    else if (road.fastest.stops.length) word = 'The fastest stops are already about the cheapest.';
+    const rows = [...p.roads.map((r, i) => ({ act: 'road', i, r, name: this.roadName(r, i, own), on: i === p.road })), ...this.others().map((o, i) => ({ act: 'other', i, r: o.road, name: this.roadName(o.road, o.i, o.mine), on: false }))];
+    // The efficient road leads, and the others show how they differ from it. Otherwise they're measured from the one on screen.
+    if (lean) rows.sort((a, b) => +(b.r === best) - +(a.r === best));
+    const from = lean ? best : road, now = this.figures(from);
+    const roads = rows.length > 1 ? `<div class="roads" role="group" aria-label="Which road">${rows.map((x) => { const f = this.figures(x.r); return `<button type="button" data-act="${x.act}" data-i="${x.i}" aria-pressed="${x.on}"><b>${esc(x.name)}</b><span>${distance(f.km, s.miles)}, ${duration(f.minutes)}, ${tollOf(x.r) ? about(f.cost) : dollars(f.cost)}${x.r === from ? (lean ? '<small>Suggested</small>' : '') : `<small>${gapText(minus(f, now), s.miles)}</small>`}</span></button>`; }).join('')}</div>` : '';
+    box.innerHTML = `${modes(facts, word)}${roads}${this.hillsRow(road)}${this.avoidRow(road)}${this.speedRow()}`;
+  }
+
+  /** The road that tapping a choice shows. Between Cheapest and Fastest, a road picked by hand stays. */
+  private roadFor(p: Planned, m: Mode): Road { return m === this.trip.mode || (this.trip.road >= 0 && m !== 'efficient' && this.trip.mode !== 'efficient') ? p.roads[p.road] : suggest(p, m, this.settings); }
+
+  /** Why Efficient suggests the road it does. */
+  private whyLean(p: Planned): string {
+    if (this.calming.get(p) === 'asking') return 'Checking a road without highways too…';
+    const road = p.roads[p.road], base = suggest(p, 'fastest', this.settings);
+    if (!p.final || road !== suggest(p, 'efficient', this.settings)) return '';
+    if (road === base || !base.score) return ALREADY;
+    const pace = (r: Road) => (r.km / r.fastest.driveMinutes) * 60, up = (r: Road) => hillsOf(r.route)?.total.up ?? 0;
+    return whyEfficient({ saves: (1 - road.score / base.score) * 100, minutes: road.fastest.totalMinutes - base.fastest.totalMinutes, climbM: up(road) - up(base), kmh: pace(road) - pace(base), share: road.km / base.km - 1 }, duration);
+  }
+
+  /** What the road climbs and drops, beside the colors that show where on the map. */
+  private hillsRow(road: Road): string {
+    const h = hillsOf(road.route), miles = this.settings.miles;
+    if (!h) return '';
+    if (h.total.up < MIN_HILL_M && h.total.down < MIN_HILL_M) return '<p class="hint plain">Flat all the way.</p>';
+    return `<p class="hills"><span><i class="up"></i>Up ${height(h.total.up, miles)}</span><span><i class="down"></i>Down ${height(h.total.down, miles)}</span>${h.steepest === undefined ? '' : `<small>Steepest ${Math.round(Math.abs(h.steepest))}% ${h.steepest > 0 ? 'up' : 'down'}</small>`}</p>`;
   }
 
   private speedRow() { const k = this.settings.minKW; return `<div class="speed"><p><span>Charger speed, kW</span><b>${k ? speedText(k) : 'Any'}</b></p>${speedPicker(k, 'data-act="speed"')}</div>`; }
@@ -365,6 +393,8 @@ export class App {
     this.stale = true; this.busy = 'Finding the road';
     this.paint();
     const take = (p: Planned) => {
+      // A choice switched while this was loading counts too.
+      this.aim(p);
       this.planned = p; this.stale = false; this.problem = '';
       if (!this.peek) this.paint();
       // After painting, since the trip bar takes some of the map's height the first time.
@@ -374,8 +404,10 @@ export class App {
       const p = await this.session.plan(this.trip, this.settings, { signal: ctl.signal, draft: (d) => { if (fresh()) take(d); }, status: (t) => { if (fresh()) { this.busy = t; if (!this.peek) this.sign(); } } });
       if (!fresh()) return;
       this.busy = ''; this.checking = !!this.env.services.tolls; take(p);
-      const comparing = this.compare(p, ctl.signal);
+      const comparing = this.compare(p, ctl.signal), lean = this.trip.mode === 'efficient';
+      if (lean) await this.calm(p, ctl.signal);
       await this.tolls(p, ctl.signal);
+      await this.calm(p, ctl.signal);
       await comparing;
     } catch (e) {
       if (!fresh()) return;
@@ -386,6 +418,26 @@ export class App {
       this.paint();
       if (e instanceof NoWayError && e.road) this.map.gap(e.road.coords, e.road.reachKm);
     }
+  }
+
+  /** Puts the road on screen that the trip asks for: the one picked by hand, or the one its choice suggests. */
+  private aim(p: Planned) { showRoad(p, this.trip.road >= 0 ? p.roads[this.trip.road] : undefined, this.trip.mode, this.settings); }
+
+  private calming = new WeakMap<Planned, 'asking' | 'done'>();
+  /** Looks for a road without highways too, since those are often the ones that use the least energy. */
+  private async calm(p: Planned, signal: AbortSignal) {
+    if (this.calming.has(p) || !p.final || this.planned !== p) return;
+    const show = () => { if (!signal.aborted && this.planned === p && !this.peek) this.paint(); };
+    this.calming.set(p, 'asking');
+    if (this.trip.mode === 'efficient') show();
+    try {
+      p.calm = await this.session.withoutHighways(this.trip, this.settings, p, signal);
+      if (p.calm) this.aim(p);
+    } catch { /* the usual roads are enough */ }
+    if (signal.aborted) { this.calming.delete(p); return; }
+    this.calming.set(p, 'done');
+    show();
+    if (p.calm && p.roads.includes(p.calm)) { await this.session.tolls(p.calm, this.settings.tollTag, signal); show(); }
   }
 
   /**
@@ -402,8 +454,9 @@ export class App {
       }
     } finally { if (this.planned === p) this.checking = false; }
     if (this.trip.road < 0 && p.roads.every((r) => r.tolls)) {
-      const best = bestRoad(p.roads, this.trip.mode, s);
-      if (best !== p.road) { p.road = best; show(); }
+      const was = p.road;
+      this.aim(p);
+      if (was !== p.road) show();
     }
     const road = p.roads[p.road];
     if (!road.tolls?.length || s.avoid.tolls || road.tolls.reduce((a, t) => a + t.km, 0) < 0.3) { show(); return; }
@@ -595,7 +648,8 @@ export class App {
       case 'unskip': this.change((t) => { t.avoided = []; }); void this.dots(); break;
       case 'see': { const s = this.now()?.plan.stops.find((x) => x.charger.id === id); if (s) { this.map.flyTo(s.charger); if (matchMedia('(max-width: 860px)').matches) $('map').scrollIntoView({ behavior: 'smooth' }); } break; }
       case 'food': void this.food(id); break;
-      case 'mode': this.change2((t) => { t.mode = b.dataset.mode as Trip['mode']; }); break;
+      // Going to Efficient or back from it takes the road that choice suggests. Cheapest and Fastest keep one picked by hand.
+      case 'mode': this.change2((t) => { const m = b.dataset.mode as Mode; if (m === 'efficient' || t.mode === 'efficient') t.road = -1; t.mode = m; }); break;
       case 'road': this.change2((t) => { t.road = i; }); break;
       case 'other': this.adopt(i); break;
       case 'avoid': { const k = b.dataset.k as keyof Settings['avoid']; this.fitNext = true; this.trip.road = -1; this.set({ ...this.settings, avoid: { ...this.settings.avoid, [k]: !this.settings.avoid[k] } }); break; }
@@ -610,8 +664,8 @@ export class App {
       case 'add': this.change((t) => { t.points.splice(t.points.length - 1, 0, null); }, true); $('list').querySelectorAll<HTMLInputElement>('.place.stop .search input').forEach((x) => x.focus()); break;
       case 'shorter': this.fitNext = true; this.change((t) => { t.points = shorterOrder(t.points as TripPoint[], distanceKm) ?? t.points; t.road = -1; }, true); break;
       case 'back': this.fitNext = true; this.change((t) => { t.points.reverse(); t.road = -1; t.pinned = []; }, true); break;
-      case 'new': this.fitNext = true; this.openStops.clear(); this.change((t) => { const n = newTrip(); Object.assign(t, n, { mode: t.mode, startSoC: t.startSoC, arriveSoC: t.arriveSoC }); }, true); this.nextEmpty(); break;
-      case 'send': { const n = this.now(); if (n) sendTrip(navStops(n.p.points, n.p.roads[n.p.road], n.plan), this.settings.avoid, this.env.shareable ? `${location.origin}${location.pathname}#t=${encodeTrip(this.trip, this.settings)}` : undefined); break; }
+      case 'new': this.fitNext = true; this.openStops.clear(); this.change((t) => { const n = newTrip(this.settings.startWith); Object.assign(t, n, { startSoC: t.startSoC, arriveSoC: t.arriveSoC }); }, true); this.nextEmpty(); break;
+      case 'send': { const n = this.now(), r = n?.p.roads[n.p.road], a = this.settings.avoid; if (n && r) sendTrip(navStops(n.p.points, r, n.plan), { ...a, highways: a.highways || !!r.calm }, this.env.shareable ? `${location.origin}${location.pathname}#t=${encodeTrip(this.trip, this.settings)}` : undefined, !r.calm && !this.bent(n.p) && r !== suggest(n.p, 'fastest', this.settings)); break; }
     }
   }
 
@@ -621,13 +675,17 @@ export class App {
     this.trip = { ...this.trip };
     f(this.trip); saveTrip(this.trip);
     const p = this.planned;
-    if (!p) return;
-    p.road = this.trip.road >= 0 && this.trip.road < p.roads.length ? this.trip.road : bestRoad(p.roads, this.trip.mode, this.settings);
+    if (!p) { this.paint(); return; }
+    this.aim(p);
+    if (this.base && this.base.p !== p) showRoad(this.base.p, undefined, this.trip.mode, this.settings);
     this.tolled = undefined; this.paint();
-    if (p.final && this.ctl) void this.tolls(p, this.ctl.signal);
+    if (p.final && this.ctl) { if (this.trip.mode === 'efficient') void this.calm(p, this.ctl.signal); void this.tolls(p, this.ctl.signal); }
   }
 
-  private set(s: Settings) { this.settings = s; saveSettings(s); void this.dots(); void this.replan(); }
+  private set(s: Settings) {
+    if (s.startWith !== this.settings.startWith && !this.planned) { this.trip = { ...this.trip, mode: s.startWith }; saveTrip(this.trip); }
+    this.settings = s; saveSettings(s); void this.dots(); void this.replan();
+  }
 
   private async food(id: number) {
     const s = this.now()?.plan.stops.find((x) => x.charger.id === id)?.charger;
@@ -644,5 +702,9 @@ export function tidy(points: (TripPoint | null)[]): (TripPoint | null)[] {
   return points.map((p, i) => (p && (i === 0 || i === points.length - 1) && (p.via || p.dwell || p.chargeTo) ? { ...p, via: undefined, dwell: 0, chargeTo: undefined } : p));
 }
 
+const MODE_WORDS: Record<Mode, string> = {
+  cheapest: 'The road and the chargers that cost the least, when they’re worth the extra time.', fastest: 'The quickest road and the quickest charging stops.',
+  efficient: 'The road that uses the least energy: flatter, slower and steadier. Never much longer than the fastest one.',
+};
 const shortRoad = (name: string) => name.split(/[;,]/)[0].trim().slice(0, 22);
 export { KM_PER_MILE };

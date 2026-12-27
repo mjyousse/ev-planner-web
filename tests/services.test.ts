@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { distanceKm } from '../src/engine/geo';
 import { appleLink, googleLinks, type NavStop } from '../src/links';
-import { houseNumber, mergePlaces, missed, parseCensus, parsePhoton, parseStreets, spread, tileSpot } from '../src/services/live';
+import { houseNumber, mergePlaces, missed, parseCensus, parsePhoton, parseStreets, spread, tileSpot, heightZoom } from '../src/services/live';
 import { decodePolyline6, leftOver, mergeTolls, osrmRoute, parseOsrm, parseTolls, parseValhalla, pickAvoiding, roadName } from '../src/services/osrm';
 import { statesAlong } from '../src/services/feed';
 import type { Leg } from '../src/services/net';
@@ -34,6 +34,7 @@ describe('reading the road services', () => {
     expect(parsePhoton({ features: [f('San Antonio Temple', 'amenity', 'place_of_worship'), f('San Antonio', 'place', 'city')] }, 'san antonio texas')[0].name).toBe('San Antonio');
   });
   it('finds the right pixel on a height tile', () => { const t = tileSpot({ lat: 35.687, lon: -105.938 }); expect([t.x, t.y]).toEqual([105, 201]); expect(t.px).toBeLessThan(256); });
+  it('takes finer heights for shorter roads', () => { const way = (deg: number) => Array.from({ length: 500 }, (_, i) => ({ lat: 39, lon: -106 + (deg * i) / 500 })); expect([1, 6, 20].map((d) => heightZoom(way(d)))).toEqual([11, 10, 9]); });
   it('loads only the states a road passes', () => { expect(statesAlong([{ lat: 30.27, lon: -97.74 }])).toEqual(['TX']); });
 });
 
