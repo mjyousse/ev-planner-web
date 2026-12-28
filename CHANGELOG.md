@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.0 (2026-12-28)
+
+**Satellite view**
+- Switch between Map and Satellite at the top right of the map. It remembers your choice.
+- Town names, road numbers and state lines stay on top of the pictures, and your route gets a white edge so it stands out. Hills, tolls, chargers and dragging work the same.
+- Zoom in on a charger to see the parking lot. The close-up pictures can take up to half a minute to load, so a softer one shows first.
+- The pictures come from the US Geological Survey and the USDA. They cover the US, and some are a few years old. Canada and Mexico only show from far away.
+
+**Fixed**
+- When your computer switched between light and dark while the page was open, the route could disappear from the map. It stays now.
+
 ## 0.15.1 (2026-12-28)
 
 **The planner is called Voyamp now**

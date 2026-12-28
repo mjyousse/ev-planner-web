@@ -8,8 +8,9 @@ vi.mock('maplibre-gl', () => {
     touchZoomRotate = { disableRotation() {} };
     constructor(public o: any) {}
     on(e: string, a: any, b?: any) { (this.on2[e] ??= []).push(b ?? a); } once(e: string, f: any) { this.on(e, f); }
-    fire(e: string) { this.on2[e]?.forEach((f) => f({})); }
-    addControl() {} addSource(id: string) { const s = { data: undefined as any, setData(d: any) { s.data = d; } }; this.sources[id] = s; } getSource(id: string) { return this.sources[id]; }
+    fire(e: string, x: unknown = {}) { this.on2[e]?.forEach((f) => f(x)); }
+    swaps: any[] = []; setStyle(_: any, how: any) { this.swaps.push(how); this.sources = {}; this.layers = []; }
+    addControl(c: any) { const el = c.onAdd?.(); if (el) this.o.container.append(el); } addSource(id: string) { const s = { data: undefined as any, setData(d: any) { s.data = d; } }; this.sources[id] = s; } getSource(id: string) { return this.sources[id]; }
     addLayer(l: any) { this.layers.push(l); } getLayer(id: string) { return this.layers.find((l) => l.id === id); } setPaintProperty() {} getStyle() { return { glyphs: 'x' }; }
     getZoom() { return this.zoom; } getContainer() { return this.o.container; } resize() {} fitBounds() {} getBounds() { return { contains: () => true, getSouth: () => 0, getNorth: () => 1, getWest: () => 0, getEast: () => 1 }; }
     project(c: any) { const [x, y] = Array.isArray(c) ? c : [c.lng ?? c.lon, c.lat]; return { x: (x + 100) * 100, y: (40 - y) * 100 }; } unproject([x, y]: number[]) { return { lng: x / 100 - 100, lat: 40 - y / 100 }; }
@@ -65,4 +66,39 @@ it('labels every road, chosen one in its own color, and keeps stop numbers small
   expect(m.sources.hills.data.features).toEqual([]); expect(box.querySelector('.grade')).toBeNull();
   view.clear([]);
   expect(box.querySelectorAll('.road-tag, .sign-pin, .grade')).toHaveLength(0);
+});
+
+it('switches to pictures from above and back, and keeps the trip on the map', () => {
+  (globalThis as any).matchMedia = () => ({ matches: false, addEventListener() {} });
+  const box = document.createElement('div');
+  document.body.append(box);
+  const asked: (boolean | undefined)[] = [], saved: boolean[] = [];
+  const view = new MapView(box, (_, sat) => { asked.push(sat); return {} as any; }, { look() {}, satellite: (on: boolean) => saved.push(on) } as any, [], false), m = view.map as any;
+  m.fire('load');
+  const road: [number, number][] = [[-99, 37], [-96, 38], [-93, 37]];
+  view.show([{ lon: -99, lat: 37, name: 'a' }, { lon: -93, lat: 37, name: 'b' }] as any, { coords: road, route: { hasElevation: false, points: road.map(([lon, lat], i) => ({ lon, lat, km: i * 100, windFromDeg: 0 })) }, nearby: [], tolls: [] } as any, { stops: [] } as any, [], false);
+  const [plain, sky] = box.querySelectorAll<HTMLButtonElement>('.sky button'), note = box.querySelector<HTMLElement>('.sky p')!;
+  expect([plain.getAttribute('aria-pressed'), sky.getAttribute('aria-pressed')]).toEqual(['true', 'false']);
+  const color = () => m.layers.find((l: any) => l.id === 'ribbon-edge').paint['line-color'];
+  expect(color()).toBe('#0A3480');
+  sky.click(); sky.click();
+  expect(m.swaps).toEqual([{ diff: false }]);
+  m.fire('style.load');
+  expect([asked, saved, sky.getAttribute('aria-pressed'), color()]).toEqual([[false, true], [true], 'true', '#FFFFFF']);
+  expect(m.sources.ribbon.data.features).toHaveLength(1);
+  // It says so when the pictures don't come, and stops once they do.
+  for (let i = 0; i < 3; i++) m.fire('error', { sourceId: 'photo' });
+  expect(note.hidden).toBe(false);
+  m.fire('data', { sourceId: 'photo', tile: { state: 'loaded' } });
+  expect(note.hidden).toBe(true);
+  // A road the car can't finish has no plan to draw again, but stays too.
+  view.clear([]); view.gap(road, 400);
+  plain.click(); m.fire('style.load');
+  expect([m.sources.others.data.features.length, m.sources.ribbon.data.features.length, saved]).toEqual([1, 1, [true, false]]);
+});
+
+it('has no switch where there are no pictures', () => {
+  const box = document.createElement('div');
+  new MapView(box, () => ({}) as any, { look() {} } as any);
+  expect(box.querySelector('.sky')).toBeNull();
 });

@@ -13,7 +13,7 @@ import { NoWayError, planOf, Session, showRoad, suggest, tollOf, type Planned, t
 import { ALREADY, whyEfficient } from './engine/efficient';
 import { profileOf, scaleOf, spotOn, stretch, type Profile, type Scale } from './engine/profile';
 import { hillsOf, MIN_HILL_M } from './engine/slopes';
-import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadSide, loadTrip, moved, newTrip, ownUse, point, saveSettings, saveSide, saveTrip, shorterOrder, vehicleOf, MODES, type Mode, type Settings, type Trip, type TripPoint } from './store';
+import { addRecent, loadRecents, renameRecent, bestIndex, decodeTrip, encodeTrip, loadSettings, loadSatellite, loadSide, loadTrip, moved, newTrip, ownUse, point, saveSettings, saveSatellite, saveSide, saveTrip, shorterOrder, vehicleOf, MODES, type Mode, type Settings, type Trip, type TripPoint } from './store';
 import { timeline, zoneAt, type Block } from './timeline';
 import { editSettings, MODE_NAME, pickCharger, pickLeave, sendTrip, speedPicker } from './ui/dialogs';
 import { listHTML } from './ui/list';
@@ -29,7 +29,9 @@ export interface Env {
   services: Services;
   feed: FeedSource;
   makeWorker?: () => Worker;
-  mapStyle: (dark: boolean) => StyleSpecification;
+  mapStyle: (dark: boolean, satellite?: boolean) => StyleSpecification;
+  /** There are pictures from above to switch to. */
+  satellite?: boolean;
   cities?: { name: string; lat: number; lon: number; rank: number }[];
   /** Set for the private preview. Shown at the top of the panel. */
   preview?: string;
@@ -112,7 +114,8 @@ export class App {
       hoverRoad: (km) => this.bar.atKm(km),
       pickRoad: (id) => { const i = +id.slice(1); if (id[0] === 'r') this.change2((t) => { t.road = i; }); else this.adopt(i); },
       look: (pts) => void this.session.loadStates(this.env.feed.states(pts)),
-    }, env.cities);
+      satellite: saveSatellite,
+    }, env.cities, env.satellite ? loadSatellite() : undefined);
     this.wire();
     this.paint();
     if (env.example && !linked && !loadTrip()) void this.show(env.example); else void this.replan();

@@ -5,12 +5,42 @@ export interface MapInk { land: string; water: string; park: string; town: strin
 export const LIGHT: MapInk = { land: '#E8ECF2', water: '#C5DCF0', park: '#D3E4D3', town: '#DDE3EC', road: '#FFFFFF', major: '#CBD4E1', edge: '#B4C0D0', border: '#98A5B8', text: '#28313F', halo: '#F4F6FA' };
 export const DARK: MapInk = { land: '#10161F', water: '#12263C', park: '#15251F', town: '#18202B', road: '#283241', major: '#3E4B60', edge: '#0A0E16', border: '#596679', text: '#C3CBD8', halo: '#0A0E16' };
 
+/** Over photos: white lettering with a dark edge, and the big roads only hinted at. */
+const PHOTO: MapInk = { land: '#1A222C', water: '', park: '', town: '', road: '#FFFFFF', major: '#FFFFFF', edge: '#0D1420', border: '#FFFFFF', text: '#FFFFFF', halo: 'rgba(10,14,22,.82)' };
+
 const grow = (...stops: [number, number][]) => ['interpolate', ['exponential', 1.4], ['zoom'], ...stops.flat()] as any;
 const name = ['coalesce', ['get', 'name_en'], ['get', 'name:latin'], ['get', 'name']] as any;
 const is = (k: string, ...v: string[]) => ['in', ['get', k], ['literal', v]] as any;
 
-export function liveStyle(dark: boolean): StyleSpecification {
-  const c = dark ? DARK : LIGHT;
+export function liveStyle(dark: boolean, satellite = false): StyleSpecification {
+  return satellite ? satelliteStyle() : drawnStyle(dark ? DARK : LIGHT);
+}
+
+const USGS = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
+const USGS_CLOSE = 'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=512,512&format=jpgpng&f=image';
+const USGS_CREDIT = 'Pictures: <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank">U.S. Geological Survey, National Geospatial Program</a>, USDA';
+/**
+ * Pictures from above with the same names and road numbers on top. The US government's own, public domain and free
+ * for any use with no key. They cover the US. The ready-made tiles stop at zoom 16, about 8 feet a dot. Closer than that a
+ * slower service draws the full detail over them, and if it fails the softer picture stays.
+ */
+function satelliteStyle(): StyleSpecification {
+  const s = drawnStyle(PHOTO), see: Record<string, number> = { small: 0, 'main-edge': 0, main: 0.35, freeway: 0.5, 'state-line': 0.7, 'country-line': 0.8 };
+  const drawn = s.layers.filter((l) => l.type !== 'fill' && l.type !== 'background' && l.id !== 'river' && see[l.id] !== 0)
+    .map((l) => (see[l.id] ? { ...l, paint: { ...l.paint, 'line-opacity': /line$/.test(l.id) ? see[l.id] : ['interpolate', ['linear'], ['zoom'], 11, see[l.id], 14, 0] } } : l.id === 'road-number' ? { ...l, paint: { ...l.paint, 'text-halo-color': PHOTO.halo } } : l));
+  return {
+    ...s,
+    sources: { ...s.sources, photo: { type: 'raster', tiles: [USGS], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT }, 'photo-close': { type: 'raster', tiles: [USGS_CLOSE], tileSize: 512, minzoom: 16, maxzoom: 18, bounds: [-125, 24, -66, 50] } },
+    layers: [
+      { id: 'land', type: 'background', paint: { 'background-color': PHOTO.land } },
+      { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-fade-duration': 150 } },
+      { id: 'photo-close', type: 'raster', source: 'photo-close', minzoom: 16, paint: { 'raster-fade-duration': 250 } },
+      ...drawn,
+    ] as any,
+  };
+}
+
+function drawnStyle(c: MapInk): StyleSpecification {
   const line = (id: string, filter: any, color: string, width: any, minzoom = 0, extra: any = {}) =>
     ({ id, type: 'line', source: 'map', 'source-layer': 'transportation', filter, minzoom, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': width, ...extra } });
   const place = (id: string, filter: any, size: any, minzoom: number, font = 'Noto Sans Regular', extra: any = {}) =>

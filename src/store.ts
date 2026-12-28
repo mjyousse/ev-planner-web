@@ -86,6 +86,10 @@ export const saveTrip = (t: Trip) => write('evp.v5.trip', t);
 export const loadSide = () => read<boolean>('evp.v5.side') ?? true;
 export const saveSide = (open: boolean) => write('evp.v5.side', open);
 
+/** Whether the map shows pictures from above. */
+export const loadSatellite = () => read<boolean>('evp.v5.satellite') === true;
+export const saveSatellite = (on: boolean) => write('evp.v5.satellite', on);
+
 export const newTrip = (mode: Mode = 'cheapest'): Trip => ({ points: [null, null], startSoC: 90, arriveSoC: 15, leaveAt: null, mode, pinned: [], avoided: [], road: -1 });
 
 let n = 0;

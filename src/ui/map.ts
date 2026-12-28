@@ -22,6 +22,8 @@ export interface MapEvents {
   hoverRoad(km: number | undefined): void;
   /** Another road was clicked, by the id it came with. */
   pickRoad(id: string): void;
+  /** Switched between the drawn map and pictures from above. */
+  satellite?(on: boolean): void;
   /** Somewhere new came into view. Corners of what shows, only when zoomed in enough to care about chargers. */
   look(points: LatLon[]): void;
 }
@@ -45,10 +47,10 @@ export class MapView {
   /** True while something on the map is held, so a refresh doesn't rebuild the pin under the finger. */
   holding = false;
 
-  constructor(box: HTMLElement, private style: (dark: boolean) => StyleSpecification, private on: MapEvents, private cities: { name: string; lat: number; lon: number; rank: number }[] = []) {
+  constructor(box: HTMLElement, private style: (dark: boolean, satellite?: boolean) => StyleSpecification, private on: MapEvents, private cities: { name: string; lat: number; lon: number; rank: number }[] = [], /** Pictures from above: shown or not. Left out where there are none. */ private satellite?: boolean) {
     const dark = matchMedia('(prefers-color-scheme: dark)');
     try {
-      this.map = new maplibregl.Map({ container: box, style: style(dark.matches), bounds: [[-124, 25.5], [-67.500, 49]], fitBoundsOptions: { padding: 24 }, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, maxPitch: 0 });
+      this.map = new maplibregl.Map({ container: box, style: style(dark.matches, satellite), bounds: [[-124, 25.5], [-67.500, 49]], fitBoundsOptions: { padding: 24 }, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, maxPitch: 0 });
     } catch {
       box.innerHTML = '<p class="nomap">This browser can’t draw the map. Planning and dragging in the list still work.</p>';
       return;
@@ -63,9 +65,12 @@ export class MapView {
       return d;
     }, onRemove: () => {} }, 'bottom-right');
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+    if (satellite !== undefined) this.skySwitch(m, () => redraw());
     const start = () => { if (box.clientWidth < 600) box.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); this.layers(); this.ready = true; this.late.splice(0).forEach((f) => f()); };
     m.on('load', start);
-    dark.addEventListener('change', () => { this.ready = false; m.setStyle(style(dark.matches)); m.once('style.load', () => { start(); this.dots(); if (this.last) this.show(...this.last); }); });
+    // Swapped whole. Changing only what differs never says when it's done, and drops the trip.
+    const redraw = () => { this.ready = false; m.setStyle(style(dark.matches, this.satellite), { diff: false }); m.once('style.load', () => { start(); this.dots(); if (this.last) this.show(...this.last); else this.bare?.(); }); };
+    dark.addEventListener('change', redraw);
     this.gestures();
     m.on('moveend', () => {
       if (m.getZoom() < 6.5) return;
@@ -80,6 +85,24 @@ export class MapView {
     if (cities.length) { this.nameCities(); m.on('moveend', () => this.nameCities()); }
   }
 
+  /** What's drawn while there is no plan, to draw again after the map itself is swapped. */
+  private bare?: () => void;
+
+  private skySwitch(m: MLMap, redraw: () => void) {
+    const d = document.createElement('div');
+    d.className = 'maplibregl-ctrl maplibregl-ctrl-group sky';
+    d.setAttribute('role', 'group'); d.setAttribute('aria-label', 'Map or satellite');
+    d.innerHTML = '<button type="button">Map</button><button type="button">Satellite</button><p hidden>The satellite pictures aren’t loading right now.</p>';
+    const [plain, sky] = d.querySelectorAll('button'), note = d.querySelector('p')!;
+    let failed = 0;
+    const paint = () => { plain.setAttribute('aria-pressed', String(!this.satellite)); sky.setAttribute('aria-pressed', String(!!this.satellite)); m.getContainer().classList.toggle('photo', !!this.satellite); note.hidden = !this.satellite || failed < 3; };
+    [plain, sky].forEach((b, i) => { b.onclick = () => { if (this.satellite === !!i) return; this.satellite = !!i; failed = 0; paint(); this.on.satellite?.(!!i); redraw(); }; });
+    m.on('error', (e: any) => { if (e.sourceId === 'photo' && ++failed === 3) paint(); });
+    m.on('data', (e: any) => { if (e.sourceId === 'photo' && e.tile?.state === 'loaded' && failed) { failed = 0; paint(); } });
+    paint();
+    m.addControl({ onAdd: () => d, onRemove: () => {} }, 'top-right');
+  }
+
   private when(f: () => void) { if (!this.map) return; if (this.ready) f(); else this.late.push(f); }
   private set(id: string, features: GeoJSON.Feature[]) { (this.map!.getSource(id) as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features }); }
 
@@ -88,18 +111,20 @@ export class MapView {
     if (m.getSource('ribbon')) return;
     for (const id of ['others', 'ribbon', 'tolls', 'hills', 'hit', 'rubber', 'chargers']) m.addSource(id, { type: 'geojson', data: NONE });
     const round = { 'line-cap': 'round', 'line-join': 'round' } as const;
-    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    // Photos are mostly dark, so the dark map's lighter colors go on them, and the route gets a white edge.
+    const photo = !!this.satellite, dark = photo || matchMedia('(prefers-color-scheme: dark)').matches;
     const w = (add: number) => ['interpolate', ['linear'], ['zoom'], 4, 3.5 + add, 10, 6 + add] as any;
     m.addLayer({ id: 'chargers', type: 'circle', source: 'chargers', minzoom: 5.2, paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['case', ['get', 'near'], 2.4, 1.3], 10, ['case', ['get', 'near'], 7, 4.5]] as any,
-      'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark ? '#0A0E16' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
+      'circle-color': ['get', 'color'] as any, 'circle-stroke-color': dark && !photo ? '#0A0E16' : '#FFFFFF', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 5, 0.3, 9, 1.4] as any, 'circle-opacity': ['case', ['get', 'near'], 1, 0.55] as any } });
     // The preview's map has no lettering of its own.
     if (m.getStyle().glyphs) m.addLayer({ id: 'charger-kw', type: 'symbol', source: 'chargers', minzoom: 9, layout: { 'text-field': ['get', 'kw'] as any, 'text-font': ['Noto Sans Bold'], 'text-size': 11.5, 'text-anchor': 'top', 'text-offset': [0, 0.7], 'symbol-sort-key': ['case', ['get', 'near'], 0, 1] as any },
       paint: { 'text-color': dark ? '#F1F4F9' : '#0D1420', 'text-halo-color': dark ? '#0A0E16' : '#FFFFFF', 'text-halo-width': 1.6 } });
-    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark ? '#7E8CA1' : '#8793A5', 'line-width': 4, 'line-opacity': 0.75 } });
+    if (photo) m.addLayer({ id: 'others-edge', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#0D1420', 'line-width': 7, 'line-opacity': 0.6 } });
+    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': photo ? '#DDE4EE' : dark ? '#7E8CA1' : '#8793A5', 'line-width': 4, 'line-opacity': photo ? 1 : 0.75 } });
     m.addLayer({ id: 'others-hit', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#000', 'line-width': 22, 'line-opacity': 0 } });
-    m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? '#0A2860' : '#0A3480', 'line-width': w(3.5) } });
-    m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark ? ROUTE.dark : ROUTE.light, 'line-width': w(0) } });
+    m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': photo ? '#FFFFFF' : dark ? '#0A2860' : '#0A3480', 'line-width': w(3.5) } });
+    m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark && !photo ? ROUTE.dark : ROUTE.light, 'line-width': w(0) } });
     m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
     // Whole-trip hills while the trip is on one screen, close-up ones from zoom 8. The road's own color stays on both sides.
     const hill = HILL[dark ? 'dark' : 'light'];
@@ -264,6 +289,7 @@ export class MapView {
   }
 
   clear(points: (TripPoint | null)[]) {
+    this.bare = undefined;
     this.label([]); this.grade();
     this.last = undefined; this.road = undefined; this.near = new Set(); this.dots();
     this.when(() => { for (const s of ['others', 'ribbon', 'tolls', 'hills', 'hit', 'rubber']) this.set(s, []); });
@@ -274,7 +300,8 @@ export class MapView {
   gap(coords: [number, number][], reachKm: number) {
     let km = 0, i = 1;
     for (; i < coords.length && km < reachKm; i++) km += fastDistanceKm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
-    this.when(() => { this.set('others', [line(coords)]); this.set('ribbon', i > 2 ? [line(coords.slice(0, i))] : []); });
+    this.bare = () => { this.set('others', [line(coords)]); this.set('ribbon', i > 2 ? [line(coords.slice(0, i))] : []); };
+    this.when(this.bare);
     this.fit(coords);
   }
 

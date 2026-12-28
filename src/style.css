@@ -242,6 +242,9 @@ button.road-tag:hover { box-shadow: 0 0 0 2.5px #1456C9, 0 3px 10px rgb(0 0 0 / 
 .maplibregl-ctrl.maplibregl-ctrl-attrib { background: var(--surface); color: var(--muted); } .maplibregl-ctrl-attrib a { color: inherit; } @media (prefers-color-scheme: dark) { .maplibregl-ctrl-attrib-button { filter: invert(1); } }
 .nomap { padding: 30px; color: var(--muted); }
 /* maplibre */
+.sky.maplibregl-ctrl-group { display: flex; flex-wrap: wrap; padding: 3px; border-radius: 11px; max-width: 176px; box-shadow: var(--shade), 0 0 0 1px var(--line); }
+.sky.maplibregl-ctrl-group button { width: auto; height: 34px; flex: 1 0 auto; padding: 0 12px; border: 0; border-radius: 8px; font-family: inherit; font-size: 14px; font-weight: 600; line-height: 1; color: var(--ink); }
+.sky.maplibregl-ctrl-group button[aria-pressed=true] { background: var(--sign); color: #FFF; } .sky p { flex: 1 0 100%; width: 0; padding: 7px 8px 5px; font-size: 13px; line-height: 1.35; color: var(--muted); } .sky p[hidden] { display: none; }
 .whole button { display: grid !important; place-items: center; color: var(--ink); } .whole .i { width: 17px; height: 17px; }
 .maplibregl-ctrl-group { background: var(--surface); } @media (prefers-color-scheme: dark) { .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); } }
 
