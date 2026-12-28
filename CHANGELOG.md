@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1 (2026-12-28)
+
+**The planner is called Voyamp now**
+- The new name shows on the page, in the browser tab and under the icon when you add it to your home screen. If you added it before, remove it and add it again to see the new name.
+- The web address stays the same. Your trips, your car and your settings stay as they were.
+
 ## 0.15.0 (2026-12-27)
 
 **Your exact car, from 1,309 versions**

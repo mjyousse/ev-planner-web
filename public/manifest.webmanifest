@@ -1,6 +1,6 @@
 {
-  "name": "EV Planner",
-  "short_name": "EV Planner",
+  "name": "Voyamp",
+  "short_name": "Voyamp",
   "description": "Plan an EV road trip by dragging it into shape. Charging stops, prices and battery update as you go.",
   "start_url": "./",
   "scope": "./",

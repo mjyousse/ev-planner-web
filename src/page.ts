@@ -1,7 +1,7 @@
 /** The page's frame, shared by the site and the private preview. */
 export const PAGE = `
 <aside class="panel" aria-label="Your trip">
-  <header class="top"><b>EV Planner</b><button type="button" class="chip" data-act="options" id="car"></button></header>
+  <header class="top"><b>Voyamp</b><button type="button" class="chip" data-act="options" id="car"></button></header>
   <p id="preview" class="preview" hidden></p>
   <section id="sign" aria-label="Trip summary"></section>
   <ul id="notes"></ul>

@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="public/icons/icon-192.png" width="88" alt="EV Planner icon" />
+<img src="public/icons/icon-192.png" width="88" alt="Voyamp icon" />
 
-# EV Planner Web
+# Voyamp
 
-**An EV road trip planner you drag into shape.** Pull the road, the stops or a charger, and the charging, prices, battery and arrival time follow.
+**An EV road trip planner you drag into shape.** Formerly EV Planner. Pull the road, the stops or a charger, and the charging, prices, battery and arrival time follow.
 
 Built by **Mohammad Youssef** · [github.com/mjyousse](https://github.com/mjyousse)
 
