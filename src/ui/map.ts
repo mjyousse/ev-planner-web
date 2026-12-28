@@ -111,7 +111,7 @@ export class MapView {
     if (m.getSource('ribbon')) return;
     for (const id of ['others', 'ribbon', 'tolls', 'hills', 'hit', 'rubber', 'chargers']) m.addSource(id, { type: 'geojson', data: NONE });
     const round = { 'line-cap': 'round', 'line-join': 'round' } as const;
-    // Photos are mostly dark, so the dark map's lighter colors go on them, and the route gets a white edge.
+    // On photos every road gets a white edge and keeps the light map's colors, day or night. The phone apps do the same.
     const photo = !!this.satellite, dark = photo || matchMedia('(prefers-color-scheme: dark)').matches;
     const w = (add: number) => ['interpolate', ['linear'], ['zoom'], 4, 3.5 + add, 10, 6 + add] as any;
     m.addLayer({ id: 'chargers', type: 'circle', source: 'chargers', minzoom: 5.2, paint: {
@@ -120,14 +120,14 @@ export class MapView {
     // The preview's map has no lettering of its own.
     if (m.getStyle().glyphs) m.addLayer({ id: 'charger-kw', type: 'symbol', source: 'chargers', minzoom: 9, layout: { 'text-field': ['get', 'kw'] as any, 'text-font': ['Noto Sans Bold'], 'text-size': 11.5, 'text-anchor': 'top', 'text-offset': [0, 0.7], 'symbol-sort-key': ['case', ['get', 'near'], 0, 1] as any },
       paint: { 'text-color': dark ? '#F1F4F9' : '#0D1420', 'text-halo-color': dark ? '#0A0E16' : '#FFFFFF', 'text-halo-width': 1.6 } });
-    if (photo) m.addLayer({ id: 'others-edge', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#0D1420', 'line-width': 7, 'line-opacity': 0.6 } });
-    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': photo ? '#DDE4EE' : dark ? '#7E8CA1' : '#8793A5', 'line-width': 4, 'line-opacity': photo ? 1 : 0.75 } });
+    if (photo) m.addLayer({ id: 'others-edge', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#FFFFFF', 'line-width': 7, 'line-opacity': 0.9 } });
+    m.addLayer({ id: 'others', type: 'line', source: 'others', layout: round, paint: { 'line-color': dark && !photo ? '#7E8CA1' : photo ? '#6B7789' : '#8793A5', 'line-width': 4, 'line-opacity': photo ? 1 : 0.75 } });
     m.addLayer({ id: 'others-hit', type: 'line', source: 'others', layout: round, paint: { 'line-color': '#000', 'line-width': 22, 'line-opacity': 0 } });
     m.addLayer({ id: 'ribbon-edge', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': photo ? '#FFFFFF' : dark ? '#0A2860' : '#0A3480', 'line-width': w(3.5) } });
     m.addLayer({ id: 'ribbon', type: 'line', source: 'ribbon', layout: round, paint: { 'line-color': dark && !photo ? ROUTE.dark : ROUTE.light, 'line-width': w(0) } });
-    m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
+    m.addLayer({ id: 'tolls', type: 'line', source: 'tolls', layout: round, paint: { 'line-color': dark && !photo ? '#C3A6F5' : '#6A3D9A', 'line-width': w(0) } });
     // Whole-trip hills while the trip is on one screen, close-up ones from zoom 8. The road's own color stays on both sides.
-    const hill = HILL[dark ? 'dark' : 'light'];
+    const hill = HILL[dark && !photo ? 'dark' : 'light'];
     for (const [id, near, range] of [['hills-far', false, { maxzoom: 8 }], ['hills', true, { minzoom: 8 }]] as const) m.addLayer({ id, type: 'line', source: 'hills', ...range, filter: ['==', ['get', 'near'], near], layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: { 'line-color': ['match', ['get', 'slope'], ...Object.entries(hill).flat(), 'transparent'] as any, 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.1, 10, 3.6] as any } });
     m.addLayer({ id: 'rubber', type: 'line', source: 'rubber', layout: round, paint: { 'line-color': dark ? '#F1F4F9' : '#0D1420', 'line-width': 2.5, 'line-dasharray': [1.5, 2] } });

@@ -13,7 +13,7 @@ const name = ['coalesce', ['get', 'name_en'], ['get', 'name:latin'], ['get', 'na
 const is = (k: string, ...v: string[]) => ['in', ['get', k], ['literal', v]] as any;
 
 export function liveStyle(dark: boolean, satellite = false): StyleSpecification {
-  return satellite ? satelliteStyle() : drawnStyle(dark ? DARK : LIGHT);
+  return satellite ? satelliteStyle(dark) : drawnStyle(dark ? DARK : LIGHT);
 }
 
 const USGS = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
@@ -24,7 +24,9 @@ const USGS_CREDIT = 'Pictures: <a href="https://www.usgs.gov/programs/national-g
  * for any use with no key. They cover the US. The ready-made tiles stop at zoom 16, about 8 feet a dot. Closer than that a
  * slower service draws the full detail over them, and if it fails the softer picture stays.
  */
-function satelliteStyle(): StyleSpecification {
+function satelliteStyle(dark: boolean): StyleSpecification {
+  // At night only the pictures are dimmed, not the roads and names on them.
+  const dim = { 'raster-brightness-max': dark ? 0.55 : 1 };
   const s = drawnStyle(PHOTO), see: Record<string, number> = { small: 0, 'main-edge': 0, main: 0.35, freeway: 0.5, 'state-line': 0.7, 'country-line': 0.8 };
   const drawn = s.layers.filter((l) => l.type !== 'fill' && l.type !== 'background' && l.id !== 'river' && see[l.id] !== 0)
     .map((l) => (see[l.id] ? { ...l, paint: { ...l.paint, 'line-opacity': /line$/.test(l.id) ? see[l.id] : ['interpolate', ['linear'], ['zoom'], 11, see[l.id], 14, 0] } } : l.id === 'road-number' ? { ...l, paint: { ...l.paint, 'text-halo-color': PHOTO.halo } } : l));
@@ -33,8 +35,8 @@ function satelliteStyle(): StyleSpecification {
     sources: { ...s.sources, photo: { type: 'raster', tiles: [USGS], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT }, 'photo-close': { type: 'raster', tiles: [USGS_CLOSE], tileSize: 512, minzoom: 16, maxzoom: 18, bounds: [-125, 24, -66, 50] } },
     layers: [
       { id: 'land', type: 'background', paint: { 'background-color': PHOTO.land } },
-      { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-fade-duration': 150 } },
-      { id: 'photo-close', type: 'raster', source: 'photo-close', minzoom: 16, paint: { 'raster-fade-duration': 250 } },
+      { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-fade-duration': 150, ...dim } },
+      { id: 'photo-close', type: 'raster', source: 'photo-close', minzoom: 16, paint: { 'raster-fade-duration': 250, ...dim } },
       ...drawn,
     ] as any,
   };
