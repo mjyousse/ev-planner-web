@@ -1,6 +1,6 @@
 {
   "name": "ev-planner-web",
-  "version": "0.16.2",
+  "version": "0.17.0",
   "description": "EV road trip planner you drag into shape",
   "scripts": {
     "dev": "vite",
@@ -20,7 +20,7 @@
     "vitest": "^2.1.9"
   },
   "dependencies": {
-    "@fontsource/overpass": "^5.3.1",
+    "@fontsource/outfit": "^6.0.0",
     "maplibre-gl": "^4.7.1",
     "qrcode-generator": "^2.0.4"
   },

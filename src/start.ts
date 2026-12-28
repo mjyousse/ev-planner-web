@@ -1,5 +1,9 @@
-import '@fontsource/overpass/latin-700.css';
-import '@fontsource/overpass/latin-800.css';
+import '@fontsource/outfit/latin-ext-400.css';
+import '@fontsource/outfit/latin-ext-500.css';
+import '@fontsource/outfit/latin-ext-600.css';
+import '@fontsource/outfit/latin-400.css';
+import '@fontsource/outfit/latin-500.css';
+import '@fontsource/outfit/latin-600.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { App, type Env } from './app';

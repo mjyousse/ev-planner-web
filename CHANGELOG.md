@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 (2026-12-28)
+
+**A new font**
+- The whole site is set in Outfit now, a clean, round font. Before, it mixed road sign letters with whatever font your computer uses, so it looked different on every device.
+- Bold has one job now: the app's name and where you're going. Stop names, key numbers and the choice you've picked are medium, and buttons and details are regular.
+- Street and town names on the map itself keep their own font.
+
 ## 0.16.2 (2026-12-28)
 
 - The Voyamp logo now shows next to the name at the top of the page, and the name is bigger.

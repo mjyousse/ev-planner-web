@@ -1,6 +1,6 @@
 /**
  * The look in one place, shared with the phone apps' design: navy highway signs, a blue road, gold for
- * charging and Overpass lettering. Colors for the page itself are CSS variables in style.css.
+ * charging and Outfit lettering. Colors for the page itself are CSS variables in style.css.
  */
 export const ROUTE = { light: '#2E7BFF', dark: '#4C92FF' };
 
