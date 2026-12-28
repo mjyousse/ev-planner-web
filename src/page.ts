@@ -1,7 +1,10 @@
+/** The app's icon, Open road, drawn small. The same shapes as the phone apps' icon. */
+const LOGO = '<svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true"><defs><linearGradient id="logo-sky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2E7BFF"/><stop offset="1" stop-color="#0B3C91"/></linearGradient></defs><rect width="1024" height="1024" rx="236" fill="url(#logo-sky)"/><path fill="#0A2F75" d="M410 236H614L862 812H162Z"/><path fill="none" stroke="#FFF" stroke-width="54" stroke-linecap="round" d="M400 246 170 794M624 246 854 794"/><path fill="#FFB800" d="M584 250 418 560H512L436 812 640 462H538Z"/></svg>';
+
 /** The page's frame, shared by the site and the private preview. */
 export const PAGE = `
 <aside class="panel" aria-label="Your trip">
-  <header class="top"><b>Voyamp</b><button type="button" class="chip" data-act="options" id="car"></button></header>
+  <header class="top"><b>${LOGO}Voyamp</b><button type="button" class="chip" data-act="options" id="car"></button></header>
   <p id="preview" class="preview" hidden></p>
   <section id="sign" aria-label="Trip summary"></section>
   <ul id="notes"></ul>

@@ -29,7 +29,7 @@ main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) aut
 #map { min-height: 0; background: var(--subtle); }
 
 .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.top > b { font: 800 19px/1 var(--num); letter-spacing: -.01em; padding-top: 4px; }
+.top > b { display: flex; align-items: center; gap: 10px; font: 800 24px/1 var(--num); letter-spacing: -.01em; } .logo { width: 34px; height: 34px; flex: none; margin-top: -4px; }
 .chip { display: flex; gap: 7px; align-items: center; background: var(--control); border-radius: 99px; padding: 6px 13px 6px 10px; font-weight: 600; font-size: 14px; }
 .preview { background: var(--soft); border-radius: 10px; padding: 9px 12px; font-size: 13.5px; margin-bottom: 12px; }
 

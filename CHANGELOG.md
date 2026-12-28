@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.2 (2026-12-28)
+
+- The Voyamp logo now shows next to the name at the top of the page, and the name is bigger.
+
 ## 0.16.1 (2026-12-28)
 
 **New icon**
