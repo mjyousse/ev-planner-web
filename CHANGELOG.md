@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 (2026-12-28)
+
+**New icon**
+- The browser tab and the home screen icon are now a road to the horizon with a gold bolt down the middle.
+
 ## 0.16.0 (2026-12-28)
 
 **Satellite view**
