@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.1 (2026-12-30)
+
+**Colors on the blue sign**
+- Each kind of fact has its own color now, so the sign isn't all white. The drive's distance and time are sky blue, charging is gold and the battery is green. White is kept for where you're going and when you get there.
+- The sign shows how long you'll spend charging, not only how many times.
+- Tolls and the cost of the whole trip are on a line of their own.
+
 ## 0.17.0 (2026-12-28)
 
 **A new font**

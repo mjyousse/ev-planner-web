@@ -256,9 +256,11 @@ export class App {
       const toll = this.peek ? 0 : tollOf(road), first = this.peek ? undefined : this.others().find((o) => !o.mine && o.i === o.p.road);
       const change = this.peek && this.planned ? `<p class="delta" role="status">${gapText(this.peekGap(road, n.plan), this.settings.miles)}</p>`
         : first ? `<p class="versus">${esc(gapWords(minus(this.figures(road), this.figures(first.road)), this.settings.miles, this.roadName(first.road, first.i, false)))}</p>` : '';
-      const cell = (name: string, value: string) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
-      body += `<dl>${cell('Total distance', distance(road.km, this.settings.miles))}${cell('Total time', duration(n.plan.totalMinutes))}${cell('Charges', String(n.plan.stops.length || 'None'))}${cell('Arrive', `${next ? `<small>${weekday(ms, zone)}</small> ` : ''}${clock(ms, zone)}`)}${cell(toll >= 0.5 ? 'With tolls' : 'Charging', toll >= 0.5 ? about(n.plan.totalCost + toll) : n.plan.stops.length ? dollars(n.plan.totalCost) : 'None')}${cell('Battery left', pct(n.plan.arrivalSoC))}</dl>
-        ${toll >= 0.5 ? `<p class="sum">${dollars(n.plan.totalCost)} charging, about ${about(toll)} tolls</p>` : ''}${change}`;
+      const stops = n.plan.stops, charging = stops.reduce((t, x) => t + x.chargeMinutes, 0);
+      const cell = (kind: string, name: string, value: string) => `<div class="${kind}"><dt>${name}</dt><dd>${value}</dd></div>`;
+      // The drive is sky blue, charging gold and the battery green. White is left for where you're going and when you get there.
+      body += `<dl>${cell('go', 'Total distance', distance(road.km, this.settings.miles))}${cell('go', 'Total time', duration(n.plan.totalMinutes))}${cell('there', 'Arrive', `${next ? `<small>${weekday(ms, zone)}</small> ` : ''}${clock(ms, zone)}`)}${cell('fill', stops.length > 1 ? `${stops.length} charges` : stops.length ? '1 charge' : 'Charges', stops.length ? duration(charging) : 'None')}${cell('fill', 'Charging cost', stops.length ? dollars(n.plan.totalCost) : 'None')}${cell('left', 'Battery left', pct(n.plan.arrivalSoC))}</dl>
+        ${toll >= 0.5 ? `<p class="sum"><span>About ${about(toll)} in tolls</span>, ${about(n.plan.totalCost + toll)} for the whole trip</p>` : ''}${change}`;
     }
     if (this.busy && !this.peek) body += `<p class="busy" role="status">${esc(this.busy)}</p>`;
     $('sign').innerHTML = `<button type="button" class="exit" data-act="leave" aria-label="Leave ${leave}. Change the time."><small>LEAVE</small><b>${leave}</b></button><div class="face${pts.length < 2 ? ' blank' : ''}">${body}</div>`;
