@@ -36,6 +36,9 @@ export function pieces(name: string): { core: string; type: string; turn: string
   return { core: w.join(' '), type, turn };
 }
 
+/** 6th Street and 6th Avenue are different roads, while a Marlow Road and a Marlow Street are most likely the same one. */
+const numbered = (core: string) => /^\d|^(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)$/.test(core);
+
 /** "MARLOW RD" from a list in capitals, written out: "Marlow Road". */
 export function written(name: string): string {
   const w = name.split(' '), low = w.map((x) => x.toLowerCase());
@@ -99,12 +102,12 @@ const BOROUGH: Record<string, string> = { '100': 'New York', '101': 'New York', 
 export class StreetNames {
   constructor(private square: Squares, private townAt: (p: LatLon) => string | undefined = () => undefined) {}
 
-  private async around(p: LatLon, km: number): Promise<Street[]> {
+  private async around(p: LatLon, km: number, whole = false): Promise<Street[]> {
     const h = km / 111, w = h / Math.cos((p.lat * Math.PI) / 180), asks: Promise<Street[]>[] = [];
     for (let r = Math.floor((p.lat - h) * 4); r <= Math.floor((p.lat + h) * 4); r++) for (let c = Math.floor((p.lon - w) * 4); c <= Math.floor((p.lon + w) * 4); c++) asks.push(this.square(r, c));
     // One square that won't load shouldn't hide what the others have.
     const got = await Promise.allSettled(asks), good = got.flatMap((g) => (g.status === 'fulfilled' ? [g.value] : []));
-    if (!good.length) throw new Error('streets');
+    if (!good.length || (whole && good.length < got.length)) throw new Error('streets');
     return good.flat();
   }
 
@@ -150,25 +153,26 @@ export class StreetNames {
     return [];
   }
 
-  /** The same check by the open map's roads, for streets that aren't on record. */
+  /** The same check by the open map's roads, for streets that aren't on record. Only ask when `check` didn't fail. */
   async road(p: Place): Promise<Place | undefined> {
     return settle(p, (await this.around(p, 1)).map((s) => ({ name: s.name, km: away(s, p) })));
   }
 
   /**
    * Checks an address or street found elsewhere against the record and puts its name right. The answer is undefined
-   * when the record has no street like it close by.
+   * when the record has no street like it close by. It fails when part of the record couldn't be read, since that says
+   * nothing about the street.
    */
   async check(p: Place): Promise<Place | undefined> {
     const m = /^(\d+[a-z]?(?:-\d+)?)\s+(.*)$/i.exec(p.name), number = m && !/^\d+(st|nd|rd|th)$/i.test(m[1]) ? m[1] : '';
     const want = pieces(number ? m![2] : p.name);
     if (!want.core) return undefined;
     const house = number ? digits(number) : 0;
-    const same = (await this.around(p, 1)).filter((s) => parts(s).core === want.core).map((s) => {
+    const same = (await this.around(p, 1)).filter((s) => { const has = parts(s); return has.core === want.core && !(numbered(want.core) && has.type && want.type && has.type !== want.type); }).map((s) => {
       const has = parts(s), at = house ? houseOn(s, house) : undefined, far = at ? fastDistanceKm(p.lat, p.lon, at.lat, at.lon) : away(s, p);
       return { s, at: at && far < 2 ? at : undefined, far, type: Number(has.type !== want.type), turn: Number(has.turn !== want.turn) };
     }).filter((x) => x.far < (x.at ? 2 : 1));
-    if (!same.length) return undefined;
+    if (!same.length) { await this.around(p, 1, true); return undefined; }
     // The street that has the house comes first, then one that is already called this, then the closest.
     const [best] = same.sort((a, b) => Number(!a.at) - Number(!b.at) || a.type - b.type || a.turn - b.turn || a.far - b.far);
     // A few records leave the type off. The name that has one is fuller.
@@ -191,8 +195,7 @@ export function settle(p: Place, roads: { name: string; km: number }[]): Place |
   if (!same.length) return undefined;
   const alike = same.filter((r) => r.has.type === want.type), exact = alike.find((r) => r.has.turn === want.turn);
   if (exact) return { ...p, name: number + exact.name };
-  // 6th Street and 6th Avenue are different roads, so a numbered one keeps its type.
-  const near = /^\d/.test(want.core) ? undefined : same.find((r) => r.km < 0.25 && r.has.type && (!want.turn || !r.has.turn || r.has.turn === want.turn));
+  const near = numbered(want.core) ? undefined : same.find((r) => r.km < 0.25 && r.has.type && (!want.turn || !r.has.turn || r.has.turn === want.turn));
   if (alike.length || !near) return p;
   if (!want.turn || near.has.turn) return { ...p, name: number + near.name };
   const w = said.split(' ');
@@ -221,7 +224,7 @@ export function fits(said: string[], s: Street, loose = false): number | undefin
     if (rest.some((r) => r === w || (last && !!r && r.startsWith(w)))) continue;
     if (last && own[own.length - 1].startsWith(w)) continue;
     // 29th Street and 29th Avenue are different roads. Marlow Street and Marlow Road are most likely the same one.
-    if ((TYPE[w] && !/^\d/.test(name[0])) || direction(w)) off += 1; else return undefined;
+    if ((TYPE[w] && !numbered(name.join(' '))) || direction(w)) off += 1; else return undefined;
   }
   if (turned && turn !== turned) return off + 1;
   // "5th Ave" can mean "SW 5th Ave", but a plain 5th Avenue goes first.

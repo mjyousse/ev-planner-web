@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.2 (2026-12-30)
+
+**Fixed**
+- A numbered street could turn into the avenue with the same number, so 75 9th Avenue in New York came up as 9th Street. It happened to 41 of the 1,791 numbered addresses tried, and to none of them now.
+- When part of the street list doesn't load, the site leaves the name alone instead of checking it against half a list.
+
 ## 0.18.1 (2026-12-30)
 
 - Town names are cleaned up. Some counties wrote a code or a post office branch where the town goes, so an Atlanta address said "Atl" and a Phoenix one "Sunnyslope". About 400 of those are put right across the country.

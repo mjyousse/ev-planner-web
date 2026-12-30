@@ -119,17 +119,20 @@ async function fuller(p: Place, signal: AbortSignal): Promise<Place> {
   return got.length === 1 && pieces(houseNumber(got[0].name)?.[1] ?? '').core === has.core && distanceKm(got[0], p) < 2 ? { ...p, name: got[0].name } : p;
 }
 
+/** The record's name for it, or the open map's where the record has no such street. Undefined when neither knows. */
+async function onList(p: Place, names: StreetNames): Promise<Place | undefined> {
+  // The road list leaves out what's on record, so without the record it could point to the wrong street.
+  try { return await names.check(p) ?? await new StreetNames(liveRoads).road(p); } catch { return undefined; }
+}
+
 /**
  * The Census Bureau knows where houses are, but it has some streets under the wrong name: a Road that is really a
  * Street. The official record settles it, and where there is no record, the open map does.
  */
 async function rightName(p: Place, names: StreetNames, signal: AbortSignal): Promise<Place> {
-  const known = await names.check(p).catch(() => undefined);
+  const known = await onList(p, names);
   signal.throwIfAborted();
   if (known) return known;
-  const road = await new StreetNames(liveRoads).road(p).catch(() => undefined);
-  signal.throwIfAborted();
-  if (road) return road;
   // A road too new for the site's own list.
   const street = houseNumber(p.name)?.[1] ?? p.name;
   const mapped = await photon(`${street} ${p.detail.split(',')[0]}`, p, signal, '&layer=street').then(parseStreets, () => [] as Street[]);
@@ -253,7 +256,7 @@ export const live: Services = {
   async rename(p) {
     if (!houseNumber(p.name)) return p;
     const towns = await liveTowns().catch(() => undefined);
-    const known = await new StreetNames(liveSquare, (at) => towns?.nearest(at)?.t[0]).check(p).catch(() => undefined) ?? await new StreetNames(liveRoads).road(p).catch(() => undefined);
+    const known = await onList(p, new StreetNames(liveSquare, (at) => towns?.nearest(at)?.t[0]));
     // Only the name changes. The pin stays where the driver put it.
     return known ? { ...p, name: known.name } : p;
   },

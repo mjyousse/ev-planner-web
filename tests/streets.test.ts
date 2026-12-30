@@ -128,6 +128,23 @@ describe('official street names', () => {
     expect(fix('12 Marlow Road', ['Birch Lane', 0.05])).toBeUndefined();
   });
 
+  it('never turns a numbered street into the avenue', async () => {
+    const run = (n: number, lat: number) => new Float64Array([n, n, lat, -97.4, lat, -97.4]), s = (name: string, runs: Float64Array) => ({ name, city: 'Pretend', state: 'TX', zip: '78000', runs });
+    const names = new StreetNames(async (row, col) => (row === 121 && col === -390 ? [s('29th Avenue', run(51, 30.351)), s('First Avenue', run(51, 30.351)), s('Marlow Street', run(51, 30.351)), s('30th Street', run(9, 30.351))] : []));
+    const check = async (name: string) => (await names.check({ name, detail: '', lat: 30.351, lon: -97.4 }))?.name;
+    expect(await check('51 29th Street')).toBeUndefined();
+    expect(await check('51 First Street')).toBeUndefined();
+    expect(await check('51 29th Avenue')).toBe('51 29th Avenue');
+    // It has the street but not the house, so the avenue with that number still doesn't count.
+    expect(await check('51 30th Street')).toBe('51 30th Street');
+    expect(await check('51 Marlow Road')).toBe('51 Marlow Street');
+  });
+
+  it('says so when part of the record cannot be read', async () => {
+    const half = new StreetNames(async (_, col) => { if (col === -390) throw new Error('offline'); return []; });
+    await expect(half.check({ name: '12 Marlow Road', detail: '', lat: 30.351, lon: -97.4999 })).rejects.toThrow();
+  });
+
   it('finds the roads around an address in the packed squares', async () => {
     const none = (lat: number, lon: number) => new Float64Array([0, 0, lat, lon, lat, lon]);
     const roads = new StreetNames(async (row, col) => (row === 121 && col === -390 ? [{ name: 'Marlow Street', city: '', state: '', zip: '', runs: none(30.351, -97.4) }] : []));
