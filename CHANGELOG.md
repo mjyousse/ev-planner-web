@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.1 (2026-12-30)
+
+- Town names are cleaned up. Some counties wrote a code or a post office branch where the town goes, so an Atlanta address said "Atl" and a Phoenix one "Sunnyslope". About 400 of those are put right across the country.
+
+**Fixed**
+- When you change where the trip starts or ends, the sign no longer shows the old trip's miles and battery under the new name while it plans.
+
 ## 0.18.0 (2026-12-30)
 
 **Street names in the states that share few records**

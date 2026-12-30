@@ -75,6 +75,18 @@ describe('the page', () => {
     expect(names(app)).toEqual(['Miami', 'Orlando', 'Atlanta', 'Charlotte']);
   });
 
+  it('shows no old figures under a new destination', async () => {
+    await open(['Miami', 'Atlanta']);
+    const a = app as any, dl = () => document.querySelector('#sign dl');
+    expect(dl()!.textContent).toMatch(/charges?.*min.*Charging cost\$/s);
+    a.trip = { ...a.trip, points: [a.trip.points[0], await city('Charlotte')] };
+    a.replan();
+    expect(document.querySelector('#sign h1')!.textContent).toBe('Charlotte');
+    expect(dl()).toBeNull();
+    await settled(app);
+    expect(dl()!.textContent).toMatch(/Total distance[\d,]+ mi/);
+  });
+
   it('lists a dragged road next to the suggested one, and switches both ways without planning again', async () => {
     await open(['Miami', 'Atlanta']);
     const first = app.planned!, was = first.roads[first.road], a = app as any;

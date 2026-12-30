@@ -145,9 +145,13 @@ export class App {
 
   private now(): { p: Planned; plan: TripPlan; blocks: Block[] } | undefined {
     const p = this.peek ?? this.planned;
-    if (!p) return undefined;
+    if (!p || (!this.peek && this.stale && this.elsewhere(p))) return undefined;
     const road = p.roads[p.road], plan = planOf(road, this.trip.mode);
     return { p, plan, blocks: timeline(road, plan, p.points, p.options) };
+  }
+  /** The trip starts or ends in another place now, so the last plan's figures say nothing about it. */
+  private elsewhere(p: Planned) {
+    return [0, -1].some((i) => { const now = this.trip.points.at(i), was = p.points.at(i); return !now || !was || distanceKm(now, was) > 25; });
   }
   private placeAt(km: number): LatLon | undefined {
     const n = this.now();

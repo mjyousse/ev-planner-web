@@ -4,6 +4,8 @@ The site checks every house number against the addresses that states, counties a
 
 Addresses are joined into about 5.6 million streets, each with its town, ZIP and the stretches of house numbers along it. They're cut into quarter-degree squares, 110 MB in all, of which a search loads one to four. The files are on the `street-data` branch so this one stays small. A search never sends the address anywhere to look here.
 
+Some counties put a code or a post office branch where the town goes, like "Atl" for Atlanta. `towns.mjs` puts those right, and leaves a town blank where the record only gives a county. The site then shows the closest town.
+
 ## Where it's thin
 
 Georgia, South Carolina, Pennsylvania, Michigan, Nevada, New Hampshire, Hawaii and parts of New York and Missouri share few records or none. There the Census Bureau finds the house, and a second list checks the street's name.
@@ -21,6 +23,7 @@ mkdir -p work && g++ -O2 -o work/squeeze squeeze.cpp
 python3 pull.py 2026-12-16.0
 for s in $(cat states.txt); do python3 group.py $s; done
 python3 pack.py out
+node towns.mjs out ../public/towns.json
 ```
 
 Then replace the `streets` folder on the `street-data` branch with `out`. The roads come next, in about five minutes:
