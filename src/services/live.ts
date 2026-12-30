@@ -1,6 +1,6 @@
 import { distanceKm, type LatLon } from '../engine/geo';
 import { STATES } from './states';
-import { StreetNames, liveSquare, pieces, written } from './streets';
+import { StreetNames, liveRoads, liveSquare, pieces, settle, written } from './streets';
 import { liveTowns, townPlace, type TownList } from './towns';
 import { Turnstile, type HourlyWeather, type Place, type Services } from './net';
 import { osrmRoute, tollRoads } from './osrm';
@@ -127,11 +127,14 @@ async function rightName(p: Place, names: StreetNames, signal: AbortSignal): Pro
   const known = await names.check(p).catch(() => undefined);
   signal.throwIfAborted();
   if (known) return known;
-  const [number, street] = houseNumber(p.name) ?? ['', p.name], want = pieces(street);
+  const road = await new StreetNames(liveRoads).road(p).catch(() => undefined);
+  signal.throwIfAborted();
+  if (road) return road;
+  // A road too new for the site's own list.
+  const street = houseNumber(p.name)?.[1] ?? p.name;
   const mapped = await photon(`${street} ${p.detail.split(',')[0]}`, p, signal, '&layer=street').then(parseStreets, () => [] as Street[]);
   signal.throwIfAborted();
-  const near = mapped.filter((s) => pieces(s.street).core === want.core && distanceKm(s, p) < 2).sort((a, b) => Number(pieces(a.street).type !== want.type) - Number(pieces(b.street).type !== want.type) || distanceKm(a, p) - distanceKm(b, p))[0];
-  return near ? { ...p, name: `${number} ${near.street}`.trim() } : p;
+  return settle(p, mapped.map((s) => ({ name: s.street, km: distanceKm(s, p) }))) ?? p;
 }
 
 const SHORT: Record<string, string> = { street: 'st', avenue: 'ave', av: 'ave', boulevard: 'blvd', drive: 'dr', road: 'rd', lane: 'ln', court: 'ct', circle: 'cir', place: 'pl', parkway: 'pkwy', highway: 'hwy', trail: 'trl', terrace: 'ter', north: 'n', south: 's', east: 'e', west: 'w', northwest: 'nw', northeast: 'ne', southwest: 'sw', southeast: 'se' };
@@ -250,7 +253,7 @@ export const live: Services = {
   async rename(p) {
     if (!houseNumber(p.name)) return p;
     const towns = await liveTowns().catch(() => undefined);
-    const known = await new StreetNames(liveSquare, (at) => towns?.nearest(at)?.t[0]).check(p).catch(() => undefined);
+    const known = await new StreetNames(liveSquare, (at) => towns?.nearest(at)?.t[0]).check(p).catch(() => undefined) ?? await new StreetNames(liveRoads).road(p).catch(() => undefined);
     // Only the name changes. The pin stays where the driver put it.
     return known ? { ...p, name: known.name } : p;
   },

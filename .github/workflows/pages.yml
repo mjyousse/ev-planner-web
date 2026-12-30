@@ -43,12 +43,12 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      # Official street names, about 110 MB, kept on their own branch. See street-names/README.md.
+      # Street names, about 140 MB, kept on their own branch. See street-names/README.md.
       - uses: actions/checkout@v4
         with:
           ref: street-data
           path: street-data
-      - run: mv street-data/streets dist/streets
+      - run: mv street-data/streets street-data/roads dist/
 
       - uses: actions/upload-pages-artifact@v3
         with:

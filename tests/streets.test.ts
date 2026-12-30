@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { StreetNames, digits, fits, houseOn, pieces, readSquare, written, type Street } from '../src/services/streets';
+import { StreetNames, digits, fits, houseOn, pieces, readSquare, settle, written, type Street } from '../src/services/streets';
 
 /** Packs a square the way street-names/pack.py does. Every address here is made up. */
 function pack(streets: { name: string; town: string; zip: string; runs: [lo: number, hi: number, y1: number, x1: number, y2: number, x2: number][] }[]): ArrayBuffer {
@@ -109,5 +109,30 @@ describe('official street names', () => {
     expect(fits(['9th', 'ave'], ninth)).toBe(0);
     expect(fits(['9th', 'st'], ninth)).toBeUndefined();
     expect(fits(['king'], { name: 'Martin Luther King Jr Boulevard', city: '', state: 'TX', zip: '', runs: new Float64Array() } as Street)).toBe(0.5);
+  });
+
+  it('goes by the roads on the map where there is no record', () => {
+    const at = { detail: 'Pretend, GA', lat: 33, lon: -84 }, fix = (name: string, ...roads: [string, number][]) => settle({ name, ...at }, roads.map(([n, km]) => ({ name: n, km })))?.name;
+    expect(fix('12 Marlow Road', ['Marlow Street', 0.05], ['Birch Lane', 0.01])).toBe('12 Marlow Street');
+    // The right one is there, so the closer namesake doesn't count.
+    expect(fix('12 Marlow Road', ['Marlow Court', 0.02], ['Marlow Road', 0.4])).toBe('12 Marlow Road');
+    // Around the corner isn't close enough to change a name.
+    expect(fix('12 Marlow Road', ['Marlow Court', 0.4])).toBe('12 Marlow Road');
+    // The map often leaves off a direction, and the other half of the street is another address.
+    expect(fix('12 E Marlow Road', ['Marlow Street', 0.05])).toBe('12 E Marlow Street');
+    expect(fix('12 Marlow Road NE', ['Marlow Street', 0.05])).toBe('12 Marlow Street NE');
+    expect(fix('12 E Marlow Street', ['West Marlow Street', 0.05])).toBe('12 E Marlow Street');
+    expect(fix('12 E Marlow Road', ['West Marlow Street', 0.05])).toBe('12 E Marlow Road');
+    expect(fix('12 6th Avenue', ['6th Street', 0.05])).toBe('12 6th Avenue');
+    expect(fix('12 Marlow Road', ['Marlow', 0.05])).toBe('12 Marlow Road');
+    expect(fix('12 Marlow Road', ['Birch Lane', 0.05])).toBeUndefined();
+  });
+
+  it('finds the roads around an address in the packed squares', async () => {
+    const none = (lat: number, lon: number) => new Float64Array([0, 0, lat, lon, lat, lon]);
+    const roads = new StreetNames(async (row, col) => (row === 121 && col === -390 ? [{ name: 'Marlow Street', city: '', state: '', zip: '', runs: none(30.351, -97.4) }] : []));
+    expect((await roads.road({ name: '12 Marlow Road', detail: '', lat: 30.3515, lon: -97.4 }))?.name).toBe('12 Marlow Street');
+    // A road without house numbers on record never answers for one.
+    expect(await roads.find('12', 'marlow', [{ lat: 30.351, lon: -97.4 }])).toEqual([]);
   });
 });

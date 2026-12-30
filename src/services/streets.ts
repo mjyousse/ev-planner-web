@@ -150,6 +150,11 @@ export class StreetNames {
     return [];
   }
 
+  /** The same check by the open map's roads, for streets that aren't on record. */
+  async road(p: Place): Promise<Place | undefined> {
+    return settle(p, (await this.around(p, 1)).map((s) => ({ name: s.name, km: away(s, p) })));
+  }
+
   /**
    * Checks an address or street found elsewhere against the record and puts its name right. The answer is undefined
    * when the record has no street like it close by.
@@ -171,6 +176,27 @@ export class StreetNames {
     if (!best.at) return { ...p, name: number ? `${number} ${best.s.name}` : best.s.name };
     return this.label(number, best.s, best.at);
   }
+}
+
+/**
+ * Puts a street's name right by the roads the map has around it, closest first. A road that is already called this
+ * settles it. Another type only counts when the house stands right by that road, since a Marlow Court can be around the
+ * corner from Marlow Street. A direction the map leaves off stays.
+ */
+export function settle(p: Place, roads: { name: string; km: number }[]): Place | undefined {
+  const m = /^(\d+[a-z]?(?:-\d+)?)\s+(.*)$/i.exec(p.name), number = m && !/^\d+(st|nd|rd|th)$/i.test(m[1]) ? `${m[1]} ` : '';
+  const said = number ? m![2] : p.name, want = pieces(said);
+  if (!want.core) return undefined;
+  const same = roads.map((r) => ({ ...r, has: pieces(r.name) })).filter((r) => r.has.core === want.core && r.km < 1).sort((a, b) => a.km - b.km);
+  if (!same.length) return undefined;
+  const alike = same.filter((r) => r.has.type === want.type), exact = alike.find((r) => r.has.turn === want.turn);
+  if (exact) return { ...p, name: number + exact.name };
+  // 6th Street and 6th Avenue are different roads, so a numbered one keeps its type.
+  const near = /^\d/.test(want.core) ? undefined : same.find((r) => r.km < 0.25 && r.has.type && (!want.turn || !r.has.turn || r.has.turn === want.turn));
+  if (alike.length || !near) return p;
+  if (!want.turn || near.has.turn) return { ...p, name: number + near.name };
+  const w = said.split(' ');
+  return { ...p, name: number + (direction(w[0].toLowerCase()) ? `${w[0]} ${near.name}` : `${near.name} ${w[w.length - 1]}`) };
 }
 
 const STATE = Object.fromEntries(STATES.map(([name, letters]) => [letters, plain(name)]));
@@ -204,12 +230,12 @@ export function fits(said: string[], s: Street, loose = false): number | undefin
 
 const loaded = new Map<string, Promise<Street[]>>();
 /** Squares come from the site itself, so no address leaves it. A square with nothing on record has no file. */
-export const liveSquare: Squares = (row, col) => {
-  const key = `${row}/${-col}`;
+const fetched = (folder: string): Squares => (row, col) => {
+  const key = `${folder}/${row}/${-col}`;
   let got = loaded.get(key);
   if (!got) {
     got = (async () => {
-      const r = await fetch(`streets/${key}.bin`, { signal: AbortSignal.timeout(12_000) });
+      const r = await fetch(`${key}.bin`, { signal: AbortSignal.timeout(12_000) });
       if (r.status === 404) return [];
       if (!r.ok || !r.body) throw new Error(String(r.status));
       return readSquare(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(), row, col);
@@ -220,3 +246,6 @@ export const liveSquare: Squares = (row, col) => {
   }
   return got;
 };
+export const liveSquare = fetched('streets');
+/** Roads from the open map, only where the record has no such street. */
+export const liveRoads = fetched('roads');

@@ -1,6 +1,6 @@
 {
   "name": "ev-planner-web",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "description": "EV road trip planner you drag into shape",
   "scripts": {
     "dev": "vite",

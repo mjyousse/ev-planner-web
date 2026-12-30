@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0 (2026-12-30)
+
+**Street names in the states that share few records**
+- The site now carries 2.3 million more street names, for places where the state or county doesn't share its address records. That covers Georgia, South Carolina, Pennsylvania, Michigan, Nevada, New Hampshire, Hawaii and parts of New York and Missouri, and gaps in every other state.
+- An address there is checked against the roads right around the house. A Road that is really a Street gets put right, and that no longer depends on another service answering.
+- A name only changes when the house stands right by that road, so a court around the corner no longer takes over. East, west and the like stay in the address.
+
 ## 0.17.1 (2026-12-30)
 
 **Colors on the blue sign**
